@@ -62,6 +62,16 @@ CREATE TABLE pronunciations (
     PRIMARY KEY (entry_id, seq)
 );
 """
+LOCATOR_SCHEMA = """
+CREATE TABLE entry_locators (
+    entry_id INTEGER NOT NULL REFERENCES entries(entry_id),
+    locator INTEGER NOT NULL CHECK (locator > entry_id),
+    byte_start INTEGER NOT NULL CHECK (byte_start >= 0),
+    byte_end INTEGER NOT NULL CHECK (byte_end >= byte_start),
+    PRIMARY KEY (entry_id, locator)
+) WITHOUT ROWID;
+"""
+LOCATOR_FIELDS = ("entry_start", "locator", "byte_start", "byte_end")
 
 # Word List primary weights at OED2.DAT@0x145fe800. Lowercase
 # ASCII a–i are digit weights, independent of uppercase letter weights.
@@ -438,7 +448,39 @@ def database_output(output):
         os.link(candidate, output)
 
 
-def load_headwords(rows_path, entries_path, disc_path, output):
+def locator_records(path):
+    with path.open(encoding="ascii", newline="") as stream:
+        reader = csv.DictReader(stream)
+        if tuple(reader.fieldnames or ()) != LOCATOR_FIELDS:
+            raise ValueError(f"{path}: unexpected locator dump header")
+        for row in reader:
+            if None in row or None in row.values():
+                raise ValueError(f"{path}: malformed locator at line {reader.line_num}")
+            yield tuple(int(row[field]) for field in LOCATOR_FIELDS)
+
+
+def load_locator_bounds(db, path):
+    db.execute(LOCATOR_SCHEMA)
+    count = db.executemany(
+        "INSERT INTO entry_locators VALUES (?, ?, ?, ?)", locator_records(path)
+    ).rowcount
+    expected = "SELECT entry_id, locator FROM headwords WHERE is_variant = 1"
+    actual = "SELECT entry_id, locator FROM entry_locators"
+    if (db.execute(f"{expected} EXCEPT {actual} LIMIT 1").fetchone()
+            or db.execute(f"{actual} EXCEPT {expected} LIMIT 1").fetchone()):
+        raise ValueError("Locator dump does not cover exactly the interior Word List locators")
+    if db.execute("""
+        SELECT bounds.entry_id FROM (
+            SELECT entry_id, max(byte_end) AS byte_end FROM entry_locators GROUP BY entry_id
+        ) AS bounds JOIN entries USING (entry_id)
+        WHERE bounds.byte_end > length(CAST(entries.markup AS BLOB)) LIMIT 1
+    """).fetchone():
+        raise ValueError("Locator dump has an offset beyond the entry markup")
+    db.execute("INSERT INTO meta VALUES ('interior_locator_count', ?)", (str(count),))
+    return count
+
+
+def load_headwords(rows_path, entries_path, disc_path, output, locators=None):
     collation = WordListCollation.read(disc_path)
     digest = hashlib.sha256()
     with disc_path.open("rb") as stream:
@@ -469,6 +511,8 @@ def load_headwords(rows_path, entries_path, disc_path, output):
                 ("build_date", date.today().isoformat()),
                 ("pronunciations", "pending"),
             ])
+            if locators is not None:
+                load_locator_bounds(db, locators)
     return {"database": str(output.resolve()), "entries": entries, "rows": rows}
 
 
@@ -510,6 +554,18 @@ def load_pronunciations(headwords_path, output):
     return {"database": str(output.resolve()), "pronunciations": count}
 
 
+def load_passages(database, locators, output):
+    source = database.resolve()
+    if not source.is_relative_to(BUILD_DIR.resolve()):
+        raise ValueError(f"Read derived dictionary databases under {BUILD_DIR}")
+    with database_output(output) as db:
+        with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as original:
+            original.backup(db)
+        with db:
+            count = load_locator_bounds(db, locators)
+    return {"database": str(output.resolve()), "interior_locators": count}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subcommands = parser.add_subparsers(dest="command", required=True)
@@ -525,10 +581,15 @@ def main():
     loader.add_argument("rows", type=Path, help="oed-dump --rows CSV")
     loader.add_argument("entries", type=Path, help="oed-dump --entries binary dump")
     loader.add_argument("disc", type=Path, help="OED2.DAT used to produce the dumps")
+    loader.add_argument("--locators", type=Path, help="oed-dump --locators CSV")
     loader.add_argument("--output", type=Path, default=BUILD_DIR / "sqlite" / "oed-headwords.db")
     phonetics = subcommands.add_parser("load-pronunciations", help="add Unicode IPA to a headword build")
     phonetics.add_argument("headwords", type=Path, help="headword-only SQLite database")
     phonetics.add_argument("--output", type=Path, default=BUILD_DIR / "sqlite" / "oed.db")
+    passages = subcommands.add_parser("load-passages", help="add locator bounds to a database copy")
+    passages.add_argument("database", type=Path, help="existing lookup database")
+    passages.add_argument("locators", type=Path, help="oed-dump --locators CSV")
+    passages.add_argument("--output", type=Path, required=True, help="new database under build/")
     args = parser.parse_args()
     try:
         if args.command == "inventory":
@@ -536,9 +597,11 @@ def main():
         elif args.command == "compare-rows":
             result = compare_row_spellings(args.rows, args.disc)
         elif args.command == "load-headwords":
-            result = load_headwords(args.rows, args.entries, args.disc, args.output)
-        else:
+            result = load_headwords(args.rows, args.entries, args.disc, args.output, args.locators)
+        elif args.command == "load-pronunciations":
             result = load_pronunciations(args.headwords, args.output)
+        else:
+            result = load_passages(args.database, args.locators, args.output)
     except (OSError, ValueError, csv.Error, sqlite3.Error) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
     print(json.dumps(result, ensure_ascii=False, indent=2))

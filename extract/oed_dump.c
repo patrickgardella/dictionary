@@ -3,6 +3,7 @@
  * Usage:
  *   oed-dump OED2.DAT --rows          # CSV: row, primary_key, secondary_hex, locator_word1, locator_word2, entry_start, is_interior
  *   oed-dump OED2.DAT --entries       # big-endian entry_start and length, then tagged text
+ *   oed-dump OED2.DAT --locators      # CSV: interior locators and their flattened record bounds
  */
 
 #include "oed_data.h"
@@ -18,7 +19,8 @@
 static void print_usage(const char *prog)
 {
     fprintf(stderr, "Usage: %s OED2.DAT --rows\n"
-                    "       %s OED2.DAT --entries\n", prog, prog);
+                    "       %s OED2.DAT --entries\n"
+                    "       %s OED2.DAT --locators\n", prog, prog, prog);
 }
 
 /* Print bytes as hex to a FILE */
@@ -144,6 +146,115 @@ static int entries_visitor(const struct oed_row_info *info, void *context)
     return 0; /* Continue enumeration */
 }
 
+struct interior_locator {
+    uint32_t entry_start;
+    uint32_t locator;
+};
+
+struct locator_list {
+    struct interior_locator *items;
+    size_t count;
+    size_t capacity;
+    bool failed;
+};
+
+static int collect_locator(const struct oed_row_info *info, void *context)
+{
+    struct locator_list *list = context;
+    if (!info->is_interior)
+        return 0;
+
+    if (list->count == list->capacity) {
+        size_t maximum = SIZE_MAX / sizeof *list->items;
+        size_t capacity = list->capacity ? list->capacity * 2 : 4096;
+        if (list->capacity > maximum / 2 || capacity > maximum) {
+            list->failed = true;
+            return 1;
+        }
+        struct interior_locator *items = realloc(list->items, capacity * sizeof *items);
+        if (!items) {
+            list->failed = true;
+            return 1;
+        }
+        list->items = items;
+        list->capacity = capacity;
+    }
+    list->items[list->count++] = (struct interior_locator){info->entry_start, info->locator_word2};
+    return 0;
+}
+
+static int compare_locators(const void *left, const void *right)
+{
+    const struct interior_locator *a = left;
+    const struct interior_locator *b = right;
+    if (a->entry_start != b->entry_start)
+        return a->entry_start < b->entry_start ? -1 : 1;
+    return (a->locator > b->locator) - (a->locator < b->locator);
+}
+
+struct locator_group {
+    const struct interior_locator *next;
+    const struct interior_locator *end;
+    size_t written;
+};
+
+static int print_locator(uint32_t record, size_t byte_start, size_t byte_end, void *context)
+{
+    struct locator_group *group = context;
+    if (group->next == group->end || record < group->next->locator)
+        return 0;
+    if (record != group->next->locator)
+        return 1;
+    if (printf("%" PRIu32 ",%" PRIu32 ",%zu,%zu\n",
+               group->next->entry_start, record, byte_start, byte_end) < 0)
+        return 1;
+    group->written++;
+    do {
+        group->next++;
+    } while (group->next != group->end && group->next->locator == record);
+    return 0;
+}
+
+static int dump_locators(FILE *disc)
+{
+    struct locator_list list = {0};
+    int result = 1;
+    if (oed_enumerate_rows(disc, collect_locator, &list) < 0 || list.failed) {
+        fprintf(stderr, "Error collecting interior locators\n");
+        goto cleanup;
+    }
+    if (list.count > 1)
+        qsort(list.items, list.count, sizeof *list.items, compare_locators);
+    if (puts("entry_start,locator,byte_start,byte_end") == EOF)
+        goto cleanup;
+
+    size_t written = 0;
+    for (size_t i = 0; i < list.count;) {
+        uint32_t entry_start = list.items[i].entry_start;
+        size_t end = i + 1;
+        while (end < list.count && list.items[end].entry_start == entry_start)
+            end++;
+        struct locator_group group = {list.items + i, list.items + end, 0};
+        if (oed_visit_entry_records(disc, entry_start, print_locator, &group) < 0 ||
+            group.next != group.end) {
+            fprintf(stderr, "Error writing interior offsets for entry %" PRIu32 "\n", entry_start);
+            goto cleanup;
+        }
+        written += group.written;
+        i = end;
+    }
+    if (fflush(stdout) == EOF) {
+        perror("Error writing interior offsets");
+        goto cleanup;
+    }
+    fprintf(stderr, "Enumerated %zu distinct interior locators\n", written);
+    result = 0;
+
+cleanup:
+    free(list.items);
+    return result;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 3) {
@@ -186,6 +297,10 @@ int main(int argc, char **argv)
         }
         fprintf(stderr, "Enumerated %" PRIu64 " distinct entries\n", st.count);
 
+    } else if (strcmp(mode, "--locators") == 0) {
+        int result = dump_locators(disc);
+        fclose(disc);
+        return result;
     } else {
         print_usage(argv[0]);
         fclose(disc);

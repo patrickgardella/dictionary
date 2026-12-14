@@ -68,6 +68,7 @@ Add `extract/oed_dump.c`, a host C11 program built with the local `extract/oed_d
 - Expose `entry_bounds` through the header so a locator can be resolved to its entry's first record.
 - `oed-dump OED2.DAT --rows` writes one line per row: row, primary key, secondary bytes in hex, locator, entry start, and whether the locator is interior.
 - `oed-dump OED2.DAT --entries` writes each distinct entry once, keyed by entry start, with its raw tagged text. Use a length-prefixed or NUL-delimited format, since entry text may contain tabs and newlines.
+- `oed-dump OED2.DAT --locators` writes one row per distinct interior locator with the half-open byte range of its record in the flattened entry markup.
 - Read each entry once. If `oed_read_entry` per entry is too slow because it re-reads headers, cache the headers; measure before optimizing.
 
 ## Step 3: entity conversion and folding
@@ -121,6 +122,14 @@ CREATE TABLE headwords (
 
 CREATE INDEX headwords_key ON headwords(key);
 
+CREATE TABLE entry_locators (
+  entry_id   INTEGER NOT NULL REFERENCES entries(entry_id),
+  locator    INTEGER NOT NULL CHECK (locator > entry_id),
+  byte_start INTEGER NOT NULL CHECK (byte_start >= 0),
+  byte_end   INTEGER NOT NULL CHECK (byte_end >= byte_start),
+  PRIMARY KEY (entry_id, locator)
+) WITHOUT ROWID;
+
 CREATE TABLE pronunciations (
   entry_id   INTEGER NOT NULL REFERENCES entries(entry_id),
   seq        INTEGER NOT NULL,      -- order of the <ph> element in the entry
@@ -137,7 +146,7 @@ Adjust after step 1 if the secondary fields carry part of speech or homograph nu
 
 Queries the application will use:
 
-- Complete word: `WHERE key = fold(:input) ORDER BY (display = :input) DESC, row`.
+- Complete word: `WHERE key = fold(:input) ORDER BY is_variant, (display = :input) DESC, row`.
 - Wildcards: use `GLOB` on `key` with the folded pattern. Only `?` and `*` survive folding as GLOB operators. Order the same way. A pattern beginning with a literal weight can use the index. Measure leading-wildcard scans.
 
 Ship a short `extract/README.md` with the schema, the fold rules, and example queries, since the modernization tool will consume it.

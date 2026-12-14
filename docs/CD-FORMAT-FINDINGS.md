@@ -240,6 +240,14 @@ Built `extract/oed_dump.c` with the local `oed_data.c` (refactored):
 
 **Confirmed.** The period immediately after the header at `0x01c17469` was left on its own line after the CLI removed the header. The CLI now drops that separator and standalone period fragments. It removes encoded stress markers from definition text and from spellings when their source markup identifies them, preserving IPA and literal apostrophes.
 
+### Interior Word List passages
+
+**Confirmed.** The original Word List orders the three interior `seal` rows before the `seal` entries. Selecting the first result opens `grey` at the compound passage. The original `joint` lookup likewise opens `Kelly` at the compound passage. The recovered original formatter finds the containing paragraph and maps the locator record into its rendered text at `1000:bfb8`, `1000:c28e`, and `1000:c4b4`. Local captures are under `build/entity-verification/session/fresh/`.
+
+**Confirmed.** The new locator dump preserves half-open record boundaries within the flattened ASCII entry markup. All 150,340 distinct interior locators resolve to offsets, covering 152,822 Word List rows. Of these, 150,093 identify a bold label within a closed `<sub>` block. Another 245 identify a bold label with a following paragraph or label boundary. Locators `0x1` and `0x14` in entry zero lack a bold anchor. The CLI reports the passage as unavailable for those two locators.
+
+**Confirmed.** Rows 194060–194061 (`joint`) and 350591–350593 (`seal`) target coordinated labels within `<sub>` blocks. The CLI shows the selected block and labels the containing entry. None of those five passages has a pronunciation element of its own. The CLI uses the source association between a label and a pronunciation within the passage to decide whether to show IPA.
+
 ### Remaining work for later steps:
 
 The application can consume the verified SQLite data and the search folding rules in the [extractor README](../extract/README.md).

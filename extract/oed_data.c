@@ -456,7 +456,8 @@ static int append_token(char **text, size_t *length, size_t *capacity, struct to
    uses a checkpoint to restart near the requested record. */
 static int decode_block(const struct entry_header *header, unsigned char *block,
                         uint32_t record, uint32_t entry_end,
-                        char **entry, size_t *length, size_t *capacity)
+                        char **entry, size_t *length, size_t *capacity,
+                        oed_record_visitor visit, void *context)
 {
     uint32_t first = be32(block);
     uint32_t records = be32(block + 4);
@@ -513,6 +514,7 @@ static int decode_block(const struct entry_header *header, unsigned char *block,
         goto cleanup;
     uint32_t stop = first + records < entry_end ? first + records : entry_end;
     for (uint32_t i = first + checkpoint * stride; i < stop; i++) {
+        size_t byte_start = *length;
         int symbol;
         while ((symbol = read_symbol(&bits)) >= 0 && symbol != separator) {
             if (i >= record && !append_token(entry, length, capacity, tokens[symbol]))
@@ -520,6 +522,8 @@ static int decode_block(const struct entry_header *header, unsigned char *block,
         }
         /* The last record can end at the bitstream boundary without a delimiter. */
         if (symbol < 0 && (symbol != SYMBOL_END || i + 1 != first + records))
+            goto cleanup;
+        if (i >= record && visit && visit(i, byte_start, *length, context))
             goto cleanup;
     }
     result = stop == entry_end;
@@ -529,7 +533,8 @@ cleanup:
     return result;
 }
 
-int oed_read_entry(FILE *disc, uint32_t locator, char **entry, size_t *length)
+static int read_entry(FILE *disc, uint32_t locator, char **entry, size_t *length,
+                      oed_record_visitor visit, void *context)
 {
     unsigned char offset[4];
     unsigned char bytes[ENTRY_HEADER_SIZE];
@@ -573,7 +578,8 @@ int oed_read_entry(FILE *disc, uint32_t locator, char **entry, size_t *length)
         if (record < first)
             break;
         if (record < end) {
-            int status = decode_block(&header, block, record, entry_end, entry, length, &capacity);
+            int status = decode_block(&header, block, record, entry_end, entry, length,
+                                      &capacity, visit, context);
             if (status != 0) {
                 result = status < 0 ? -1 : 0;
                 break;
@@ -588,5 +594,19 @@ int oed_read_entry(FILE *disc, uint32_t locator, char **entry, size_t *length)
         *entry = NULL;
         *length = 0;
     }
+    return result;
+}
+
+int oed_read_entry(FILE *disc, uint32_t locator, char **entry, size_t *length)
+{
+    return read_entry(disc, locator, entry, length, NULL, NULL);
+}
+
+int oed_visit_entry_records(FILE *disc, uint32_t locator, oed_record_visitor visit, void *context)
+{
+    char *entry;
+    size_t length;
+    int result = read_entry(disc, locator, &entry, &length, visit, context);
+    free(entry);
     return result;
 }

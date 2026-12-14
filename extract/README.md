@@ -60,12 +60,23 @@ output path under `build/`.
 
 ```sh
 python3 extract/build_db.py load-headwords build/entry-coverage/rows-fixed.csv \
-  build/entry-coverage/entries-fixed.bin "$HOME/projects/dosbox/d-drive/OED2.DAT"
+  build/entry-coverage/entries-fixed.bin "$HOME/projects/dosbox/d-drive/OED2.DAT" \
+  --locators build/entry-coverage/interior-locators.csv
+```
+
+Generate the locator CSV with the same `oed-dump` executable and CD used
+for the row and entry dumps.
+
+```sh
+cc -std=c11 -O2 extract/oed_dump.c extract/oed_data.c -o build/oed-dump
+build/oed-dump "$HOME/projects/dosbox/d-drive/OED2.DAT" --locators \
+  > build/entry-coverage/interior-locators.csv
 ```
 
 The default file is `build/sqlite/oed-headwords.db`. It contains `entries`
 with the original markup, `headwords` with one row per Word List spelling,
-and `meta` with source and build information. The `pronunciations` metadata
+`entry_locators` with original record boundaries for interior hits, and
+`meta` with source and build information. The `pronunciations` metadata
 value is `pending` for this headword-only build.
 
 Use `fold_search_key(query)` as `:key` and the NFC spelling as `:display`.
@@ -109,10 +120,23 @@ python3 -B extract/lookup.py 'qu?rking'
 
 The command opens `build/sqlite/oed.db` read-only. Use `--database PATH` to
 select another build. Results show the Word List spelling, IPA, and the
-entry's sense text. Stress is marked in the IPA. Plain spellings and
-definitions omit encoded legacy stress marks and preserve ordinary
+entry's sense text. An interior hit shows its marked passage with the
+containing entry as context. It shows IPA when the passage explicitly
+associates a pronunciation with the matched label. Stress is marked in
+the IPA. Plain spellings and definitions omit encoded legacy stress marks and preserve ordinary
 apostrophes. A variant cross-reference leads to a definition when the
 target resolves to one entry. Unknown legacy entities remain visible
 as source tokens.
+
+For exact and wildcard lookups, rows that start an entry appear before
+rows that point inside another entry. Within each group, exact spellings
+appear first, with CD Word List order breaking ties.
+
+To add locator boundaries to an existing database, build a separate copy.
+
+```sh
+python3 extract/build_db.py load-passages build/sqlite/oed.db \
+  build/entry-coverage/interior-locators.csv --output build/sqlite/oed-with-passages.db
+```
 
 Run the CLI tests with `python3 -B extract/test_lookup_db.py`.

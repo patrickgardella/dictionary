@@ -13,8 +13,9 @@ if [ ! -f "$database" ]; then
         extract/oed_dump.c extract/oed_data.c -o "$scratch/oed-dump"
     "$scratch/oed-dump" "$disc" --rows > "$scratch/rows.csv"
     "$scratch/oed-dump" "$disc" --entries > "$scratch/entries.bin"
+    "$scratch/oed-dump" "$disc" --locators > "$scratch/locators.csv"
     python3 -B extract/build_db.py load-headwords "$scratch/rows.csv" \
-        "$scratch/entries.bin" "$disc" --output "$scratch/headwords.db"
+        "$scratch/entries.bin" "$disc" --locators "$scratch/locators.csv" --output "$scratch/headwords.db"
     python3 -B extract/build_db.py load-pronunciations "$scratch/headwords.db" --output "$database"
 fi
 
@@ -65,6 +66,7 @@ from unicodedata import category, normalize
 
 sys.path.insert(0, "extract")
 from build_db import fold_search_key
+from lookup import lookup, render_match
 from pronunciations import to_ipa
 
 disc, database, reader = sys.argv[1:]
@@ -73,6 +75,23 @@ assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
 assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 assert db.execute("SELECT count(*), sum(is_variant) FROM headwords").fetchone() == (473257, 152822)
 assert db.execute("SELECT count(*) FROM entries").fetchone() == (291588,)
+assert db.execute("SELECT count(*) FROM entry_locators").fetchone() == (150340,)
+assert not db.execute("""
+    SELECT entry_id, locator FROM headwords WHERE is_variant
+    EXCEPT SELECT entry_id, locator FROM entry_locators LIMIT 1
+""").fetchone()
+for term, expected in {
+    "seal": {"grey": "grey plover, sandpiper, seal", "ribbon": "seal, snake, worm",
+             "ringed": "ringed rat, seal"},
+    "joint": {"Kelly": "kelly board, joint", "seam": "seam hammer, joint"},
+}.items():
+    interior = {match.entry.headword: list(render_match(db, match, 1))
+                for match in lookup(db, term) if match.is_variant}
+    assert interior.keys() == expected.keys(), term
+    for headword, snippet in expected.items():
+        lines = interior[headword]
+        assert len(lines) == 2 and snippet in lines[1], headword
+        assert not any("IPA /" in line for line in lines), headword
 meta = dict(db.execute("SELECT key, value FROM meta"))
 assert meta["pronunciations"] == "unicode_ipa"
 digest = hashlib.sha256()

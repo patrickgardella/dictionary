@@ -19,6 +19,12 @@ int oed_find_headword(FILE *disc, const char *key, oed_match_visitor visit, void
 /* On success, the caller owns the returned tagged entry and frees it with free(). */
 int oed_read_entry(FILE *disc, uint32_t locator, char **entry, size_t *length);
 
+/* Visit each record of the containing entry with its half-open byte range in
+   the same flattened text returned by oed_read_entry. Return nonzero to fail. */
+typedef int (*oed_record_visitor)(uint32_t record, size_t byte_start, size_t byte_end,
+                                  void *context);
+int oed_visit_entry_records(FILE *disc, uint32_t locator, oed_record_visitor visit, void *context);
+
 /* --- New API for extractor --- */
 
 /* Row information passed to the row visitor. */

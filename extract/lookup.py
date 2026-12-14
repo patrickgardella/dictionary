@@ -12,6 +12,7 @@ from typing import NamedTuple
 from unicodedata import normalize
 
 from build_db import BUILD_DIR, HEADWORD_ENTITIES, fold_search_key
+from pronunciations import PHONETIC, contexts, to_ipa
 
 DEFAULT_DATABASE = BUILD_DIR / "sqlite" / "oed.db"
 ENTITY = re.compile(r"&([^&<>.\s]+)\.")
@@ -26,6 +27,9 @@ HEADER_PERIOD = re.compile(r"\A(<(?:e|ve)(?:\s[^>]*)?>)\s*\.(?=\s|<|$)")
 SENSE = re.compile(r"<(/?)(s\d[a-z]*)(?:\s([^>]*))?>")
 SENSE_NUMBER = re.compile(r"(?:^|\s)num=([^\s>]+)")
 VARIANT_ENTRY = re.compile(r"<ve(?:\s[^>]*)?>")
+BOLD_OPEN = re.compile(r"<bl(?:\s[^>]*)?>")
+SUBENTRY = re.compile(r"<(/?)sub(?:\s[^>]*)?>")
+PASSAGE_BREAK = re.compile(r"</?(?:bl|sub|s[0-7][a-z]*|sg|sn|db|cb|q|qp|e|ve)(?:\s[^>]*)?>")
 TEXT_ENTITIES = HEADWORD_ENTITIES | {"and": "and", "or": "or", "cq": "’", "es": " "}
 
 
@@ -39,6 +43,8 @@ class Match(NamedTuple):
     row: int
     spelling: str
     entry: Entry
+    locator: int
+    is_variant: bool
 
 
 class Reference(NamedTuple):
@@ -47,25 +53,30 @@ class Reference(NamedTuple):
     homograph: str
 
 
+class Passage(NamedTuple):
+    markup: str
+    label_offset: int
+
+
 def lookup(db, query):
-    """Yield matching Word List rows, with the typed spelling first."""
+    """Yield entry-start matches first, then matches inside other entries."""
     display = normalize("NFC", query.strip())
     wildcards = "*" in display or "?" in display
     key = fold_search_key(display, wildcards=wildcards)
     if not key:
         raise ValueError("Enter a headword or wildcard pattern")
     operator = "GLOB" if wildcards else "="
-    for row, spelling, entry_id in db.execute(f"""
-        SELECT row, display, entry_id FROM headwords
+    for row, spelling, entry_id, locator, is_variant in db.execute(f"""
+        SELECT row, display, entry_id, locator, is_variant FROM headwords
         WHERE key {operator} ?
-        ORDER BY (display = ?) DESC, row
+        ORDER BY is_variant, (display = ?) DESC, row
     """, (key, display)):
         entry = db.execute(
             "SELECT entry_id, headword, markup FROM entries WHERE entry_id = ?", (entry_id,)
         ).fetchone()
         if entry is None:
             raise ValueError(f"Word List row {row} refers to a missing entry")
-        yield Match(row, spelling, Entry(*entry))
+        yield Match(row, spelling, Entry(*entry), locator, bool(is_variant))
 
 
 def element(markup, name):
@@ -177,11 +188,78 @@ def definition_lines(entry):
         yield trailing
 
 
+def passage_at(markup, record_start, record_end):
+    """Select the tagged passage whose bold label starts in a CD record."""
+    label = BOLD_OPEN.search(markup, record_start)
+    if label is None or label.start() >= record_end:
+        return None
+    next_label = BOLD_OPEN.search(markup, label.end())
+    if next_label and next_label.start() < record_end:
+        return None
+
+    open_subentries = []
+    for tag in SUBENTRY.finditer(markup, 0, label.start()):
+        if not tag[1]:
+            open_subentries.append(tag.start())
+        elif open_subentries:
+            open_subentries.pop()
+    if open_subentries:
+        start = open_subentries[-1]
+        depth = 1
+        for tag in SUBENTRY.finditer(markup, label.end()):
+            depth += -1 if tag[1] else 1
+            if depth == 0:
+                return Passage(markup[start:tag.end()], label.start() - start)
+        return None
+
+    # A few bold forms are unwrapped. Limit their excerpt to the next
+    # labelled form or paragraph boundary instead of taking the parent entry.
+    label_end = markup.find("</bl>", label.end())
+    if label_end == -1 or (next_label and next_label.start() < label_end):
+        return None
+    label_end += len("</bl>")
+    boundary = PASSAGE_BREAK.search(markup, label_end)
+    return Passage(markup[label.start():boundary.start()], 0) if boundary else None
+
+
+def targeted_pronunciations(passage):
+    markup = passage.markup.encode("ascii")
+    labels = contexts(markup)
+    target = element(passage.markup[passage.label_offset:], "bl").encode("ascii")
+    next_label = BOLD_OPEN.search(passage.markup, passage.label_offset + 1)
+    stop = next_label.start() if next_label else len(markup)
+    for pronunciation in PHONETIC.finditer(markup, passage.label_offset, stop):
+        if labels.get(pronunciation.start()) == target:
+            ipa, _, _ = to_ipa(pronunciation[1].decode("ascii"))
+            yield ipa
+
+
+def render_interior(db, match, heading):
+    bounds = None
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entry_locators'").fetchone():
+        bounds = db.execute("""
+            SELECT byte_start, byte_end FROM entry_locators
+            WHERE entry_id = ? AND locator = ?
+        """, (match.entry.entry_id, match.locator)).fetchone()
+    passage = passage_at(match.entry.markup, *bounds) if bounds else None
+    yield heading
+    if passage is None:
+        yield f"   Passage unavailable at CD locator 0x{match.locator:08x}."
+        return
+    for ipa in targeted_pronunciations(passage):
+        yield f"   IPA /{ipa}/"
+    for line in definition_lines(Entry(match.entry.entry_id, match.spelling, passage.markup)):
+        yield f"   {line}"
+
+
 def render_match(db, match, number):
     entry = match.entry
     headword = visible_spelling(entry, entry.headword)
     spelling = visible_spelling(entry, match.spelling)
     title = entry_title(entry, headword)
+    if match.is_variant:
+        yield from render_interior(db, match, f"{number}. {spelling} (in {title})")
+        return
     heading = title if spelling == headword else f"{spelling} → {title}"
     yield f"{number}. {heading}"
     seen = set()
