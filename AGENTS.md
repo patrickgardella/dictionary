@@ -10,9 +10,9 @@ This repository holds the work to replace the Windows 3.1 Oxford English Diction
 
 ## Boundaries between the two repositories
 
-- Do not copy or vendor code from `../reverse-engineering/` into this repository without asking the operator. Refer to it by path until told otherwise.
-- A change to the reverse-engineering code is committed in that repository, not here.
-- New findings about the CD format or the original's behaviour are recorded in `../reverse-engineering/notes/NOTES.md`, labeled Confirmed, Inferred, or Unknown, with addresses or file offsets.
+- Treat `../reverse-engineering/` as read-only. The operator's sole exception allows edits to `../reverse-engineering/docs/CD-FORMAT-FINDINGS.md`.
+- The operator approved copying the portable reader, lookup CLI, and lookup test into `extract/`. Record the source commit and paths. Build, test, and modify the local copies.
+- Record this project's findings in `docs/CD-FORMAT-FINDINGS.md`, labeled Confirmed, Inferred, or Unknown, with addresses or file offsets.
 - Decisions about the new application are recorded here, in `README.md` or `docs/`.
 
 ## Handling the original and its data

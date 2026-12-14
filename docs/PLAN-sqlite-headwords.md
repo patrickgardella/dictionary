@@ -1,6 +1,6 @@
 # Plan: headword look-up database in SQLite
 
-Written 2026-12-10 for a later session to execute. Status: not started.
+Written 2026-12-10. Status as of 2026-12-14: the SQLite database at `build/sqlite/oed.db` includes all Word List rows and Unicode IPA. The host verification suite passes. Off-screen captures verified representative Word List and pronunciation displays, and the original phonetics font provides evidence for all code bytes.
 
 ## Goal
 
@@ -18,27 +18,28 @@ Out of scope: quotation, definition, and etymology search; producing audio or ch
 
 ## Where things live
 
-On 2026-12-11 the operator split the work into two git repositories under `~/projects/ghidra/`. Paths in this plan are relative to this repository's root (`modernization/`).
+The two repositories are under `~/projects/dictionary/`. Paths in this plan are relative to this repository's root (`modernization/`).
 
-- `../reverse-engineering/`: the analysis of `OED.EXE`, the Win16 rebuild, the portable reader, the notes, and `AGENTS.md`. Findings about the CD format or the original's behaviour are recorded there.
-- `modernization/` (this repository): the plan, and the new extractor, builder, tests, and schema documentation under `extract/`. The database is written to `build/sqlite/oed.db` and is not committed.
-- The operator said not to copy the reverse-engineering code here yet. Until told otherwise, the extractor compiles against `../reverse-engineering/source/oed_data.c` by path. The enumerator refactor in step 2 is a change to the reverse-engineering repository and is committed there. Ask before copying or vendoring the reader.
+- `../reverse-engineering/` provides read-only references for the original program, Win16 rebuild, and existing findings. The operator permits edits there only to `docs/CD-FORMAT-FINDINGS.md`.
+- This repository owns the extractor, builder, and tests under `extract/`, and this project's findings in `docs/CD-FORMAT-FINDINGS.md`. Write the database to the ignored path `build/sqlite/oed.db`.
+- Build against the approved local copies in `extract/`. See [the extractor README](../extract/README.md) for source paths, the source commit, and the baseline test command.
 
 ## Rules that still apply
 
-- `../reverse-engineering/AGENTS.md` governs. Read `OED2.DAT` read-only. Never run `OED.EXE` or code extracted from it on the host. The operator's exception covers running it inside DOSBox-X only.
-- Emulator captures are window-only. No full-screen screenshots. Never modify `C:\OED\OED.EXE`, `OUT.ENT`, or `QUERY.Q`.
-- Label findings Confirmed, Inferred, or Unknown with addresses or file offsets, and append them to `../reverse-engineering/notes/NOTES.md`.
+- Read `../reverse-engineering/AGENTS.md` before working with the original program, its files, or the emulator. Follow its handling and evidence rules within the repository write boundary above. Open `OED2.DAT` read-only. Run the original only inside DOSBox-X for comparison.
+- Run emulator comparisons with an isolated copy of the installed environment under `build/`. Keep the original installed files read-only and save window-only captures under `build/`.
+- Label findings Confirmed, Inferred, or Unknown with addresses or file offsets and record them in [the local findings document](CD-FORMAT-FINDINGS.md).
 - The dictionary text belongs to Oxford University Press. The database is a local derived copy. Write it under `build/sqlite/` in this repository, which `.gitignore` excludes, never under a tracked folder, and do not upload it anywhere. Redistribution needs the operator's sign-off.
 - Use `/efficient-fable` and `/stay-within-limits`: at most three subagents per wave, check `npx -y ccusage@latest blocks --active --json` between waves, and expect a cutoff near $27 per five-hour window. End each completed unit with the `/quick-recap` status line.
 
 ## What exists already
 
-- `../reverse-engineering/source/oed_data.c` and `../reverse-engineering/source/oed_data.h`: portable reader. `oed_find_headword` (line 83) already walks every Word List row in order and only filters by key, so full enumeration is a small change. `oed_read_entry` (line 388) returns the tagged entry for a locator. `entry_bounds` (line 198) maps an interior locator to the start of its entry, which is how a variant row resolves to its main entry.
-- `../reverse-engineering/source/oed_lookup.c` and `../reverse-engineering/source/test_lookup.sh`: CLI and its test. Known values to reuse as assertions: `dictionary` is 16,236 bytes and starts `<e><hg><hw>dictionary</hw>`; `quark` lists rows 314465, 314466, 314467 with locators `0x023d87de`, `0x023d87ab`, `0x023d89f3`; `Oxford` occurrences 1 and 2 return the same entry.
+- `extract/oed_data.c` and `extract/oed_data.h` contain the portable reader. `oed_find_headword` walks Word List rows and filters by key. `oed_read_entry` returns tagged text for a locator. `entry_bounds` maps an interior locator to the start of its containing entry.
+- `extract/oed_lookup.c` and `extract/test_lookup.sh` provide the lookup CLI and its baseline tests, including the `dictionary`, `quark`, and `Oxford` cases.
+- `extract/step1_dump.c` is an existing prototype that duplicates parts of the reader. Use it to guide the inventory and move the shared decoding into the local reader as part of Step 2.
 - Word List format facts (Confirmed in `oed_data.c`): the index base and locator base are big-endian words at `OED2.DAT@0x10` and `0x14`; each row's key is front-coded with a token table; byte `0x03` separates the primary key from secondary fields; the locator table holds eight bytes per row and the reader uses the second four.
 - `../reverse-engineering/source/win16/word_collation.c` (`FUN_1020_4260`, `FUN_1020_4688`, `FUN_1020_4c40`): how the original turns typed text into primary and secondary keys. `../reverse-engineering/source/win16/entity_format.c`, `entity_greek.c`, `phonetics.c`: entity tables.
-- `../reverse-engineering/notes/exports/query-parity/`: `runw.sh` and `winid.swift` drive the original's Word Look-up window in DOSBox-X and capture it.
+- `../reverse-engineering/notes/exports/query-parity/` contains reference scripts for driving DOSBox-X and capturing its window. The existing `runw.sh` deletes and moves files in the installed environment and uses a hard-coded temporary helper path. Use manual comparison or a local helper configured for the isolated copy.
 - `sqlite3` 3.54.0 is on the host. Python's `sqlite3` module is enough to build the database.
 
 ## Unknowns to settle first (step 1)
@@ -61,7 +62,7 @@ Stop and ask the operator if step 4 or 5 shows that variant rows cannot be tied 
 
 ## Step 2: extractor
 
-Add `extract/oed_dump.c`, a host C11 program built from `oed_data.c`, in the style of `oed_lookup.c`. Do not disturb the existing CLI or its test.
+Add `extract/oed_dump.c`, a host C11 program built with the local `extract/oed_data.c`, in the style of `oed_lookup.c`. Preserve the copied CLI's behaviour and run its baseline tests before and after the refactor.
 
 - Refactor the row loop in `oed_find_headword` into a shared enumerator that calls a visitor with row number, the full decoded key (primary and secondary bytes), and both locator words. Keep `oed_find_headword` behaving exactly as before; `test_lookup.sh` must still pass.
 - Expose `entry_bounds` through the header so a locator can be resolved to its entry's first record.
@@ -74,9 +75,11 @@ Add `extract/oed_dump.c`, a host C11 program built from `oed_data.c`, in the sty
 Write `extract/build_db.py` (Python standard library only).
 
 - **Entities to Unicode.** Build the mapping from the tables in `entity_format.c`, `entity_greek.c`, and `phonetics.c`. List every distinct entity found in headwords and variant forms first, and report any without a mapping instead of guessing.
-- **Search key.** Use the Word List's own primary key as the stored search key, lowercased. This is the original's folding, so it needs no reimplementation for the stored side.
-- **Folding typed input.** Fold what the user types to the same form: Unicode NFD, drop combining marks, lowercase, then apply the ligature and special-letter rules that step 1 shows the index uses (for example how `æ`, `œ`, `ð`, `þ`, hyphens, spaces, and apostrophes appear in primary keys). Implement this as one small function and port it to whatever language the modern application uses.
+- **Search key.** Store the unmodified Word List primary weights as ASCII text with binary collation. The uppercase letter weights and lowercase digit weights must remain distinct.
+- **Folding typed input.** Decompose Unicode accents, drop combining marks, and apply the Word List's letter, digit, ligature, and separator weights. Use the same fold for wildcard patterns, keeping `?` and `*` for SQLite.
 - **Check the fold.** For every row, fold the Unicode display form and compare it with the stored key. Report the mismatch count and examples. A high match rate confirms the input folding; mismatches show rules still missing.
+
+The first [builder inventory](CD-FORMAT-FINDINGS.md#builder-input-inventory-2026-12-14) found four primary-key collisions caused by lowercasing and two interior locators whose records lack a `<bl>` opener. The [final folding comparison](CD-FORMAT-FINDINGS.md#final-folding-and-headword-load) matched all 473,257 rows. Off-screen captures confirmed the two exceptional spellings in the original Word List.
 
 ## Step 3a: pronunciation in Unicode IPA
 
@@ -135,25 +138,24 @@ Adjust after step 1 if the secondary fields carry part of speech or homograph nu
 Queries the application will use:
 
 - Complete word: `WHERE key = fold(:input) ORDER BY (display = :input) DESC, row`.
-- Wildcards: translate `?` and `*` to `GLOB` on `key`, escaping `[`. Order the same way. A pattern that starts with a letter uses the index; a leading wildcard scans the table, which is acceptable at this size. Measure it.
+- Wildcards: use `GLOB` on `key` with the folded pattern. Only `?` and `*` survive folding as GLOB operators. Order the same way. A pattern beginning with a literal weight can use the index. Measure leading-wildcard scans.
 
 Ship a short `extract/README.md` with the schema, the fold rules, and example queries, since the modernization tool will consume it.
 
 ## Step 5: verification
 
 - **Counts.** `headwords` row count equals the Word List total from step 1. Every `entry_id` resolves. No entry is unreferenced.
-- **Known values.** The `test_lookup.sh` assertions hold when read back from the database (`dictionary` length and prefix, the three `quark` rows and locators, `Oxford` 1 and 2).
-- **Round trip.** For a random sample of 1,000 rows, the database's entry markup equals `oed-lookup`'s output for the same key and occurrence.
+- **Known values.** The local `extract/test_lookup.sh` assertions hold when read back from the database (`dictionary` length and prefix, the three `quark` rows and locators, `Oxford` 1 and 2).
+- **Round trip.** For a random sample of 1,000 rows, compare the database's entry markup with the local `oed-lookup` output for the same key and occurrence. For a variant, compare the CLI's variant fragment with the corresponding fragment in the containing entry stored in the database.
 - **Accents.** For at least twenty accented headwords, searching with and without accents returns the same rows, and the accented form is listed first when the input has accents.
 - **Pronunciation.** Every `<ph>` element in the markup has a row in `pronunciations`. No output string contains an unmapped code. The four known cases convert as expected (`dictionary`, `quark`, `thought`, `church`). Twenty entries chosen to cover every code are compared by eye with the original's rendering in DOSBox-X.
 - **Wildcards.** A dozen patterns (`qu?rk`, `quar*`, `*ology`, `a*e`) return the same set as a brute-force regular expression over all keys.
-- **Against the original.** In DOSBox-X, type ten headwords into the original's Word Look-up (include accented, capitalized, homograph, and variant cases) and compare the list position and entry opened with the database's answer. Window-only captures; the screen must be unlocked.
-- **Test script.** Add `extract/test_db.sh` so the checks that do not need the emulator can be rerun.
+- **Against the original.** In the isolated DOSBox-X environment, type ten headwords into the original's Word Look-up (include accented, capitalized, homograph, and variant cases) and compare the list position and entry opened with the database's answer. Capture only the emulator window and keep the screen unlocked during the comparison.
+- **Test script.** Add `extract/test_db.sh` so the host checks can be rerun with the CD data and this checkout alone.
 
 ## Step 6: record and report
 
-- Append findings to `../reverse-engineering/notes/NOTES.md` with labels and offsets, including anything from step 1 that corrects earlier notes.
-- Update `../reverse-engineering/ARCHITECTURE.md` where the Word List row format is now better understood.
+- Record CD format and behaviour findings in `docs/CD-FORMAT-FINDINGS.md`, including corrections to prior findings and new evidence about the Word List row format. Cite the earlier notes or architecture sections where relevant.
 - Report to the operator: counts, database size, fold mismatches, unmapped entities, the pronunciation code table with its Confirmed and Inferred rows, the speech-fitness findings, and any look-up where the database and the original disagree.
 
 ## Suggested split of work
@@ -165,4 +167,4 @@ Ship a short `extract/README.md` with the schema, the fold rules, and example qu
 
 ## Done when
 
-`build/sqlite/oed.db` exists, `../reverse-engineering/source/test_lookup.sh` and `extract/test_db.sh` pass, the emulator comparison has been made and any differences are explained, every pronunciation code is mapped or reported, and the notes are updated.
+`build/sqlite/oed.db` exists, `extract/test_lookup.sh` and `extract/test_db.sh` pass without the sibling checkout, the emulator comparison has been made and any differences are explained, every pronunciation code is mapped or reported, and `docs/CD-FORMAT-FINDINGS.md` contains the findings.
