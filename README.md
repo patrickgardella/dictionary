@@ -8,6 +8,8 @@ The analysis of the original and the Win16 rebuild are in `../reverse-engineerin
 
 The local SQLite build at `build/sqlite/oed.db` contains 291,588 entries, 473,257 Word List rows, and 152,418 Unicode IPA pronunciations. See the [extractor README](extract/README.md) for the build and verification commands.
 
+Run `python3 -B extract/lookup.py barque` for a local lookup.
+
 - `docs/PLAN-sqlite-headwords.md`: plan to extract the dictionary from `OED2.DAT` into a SQLite database for headword look-up.
 - `docs/CD-FORMAT-FINDINGS.md`: record for findings about the CD format and the original application.
 

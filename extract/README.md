@@ -98,3 +98,21 @@ The test script can build a database from the CD when the requested file
 is absent. Pass a second argument under `build/` to test a separate
 database. It checks the CD checksum, SQLite integrity, every pronunciation
 span, and sample locator, accent, and wildcard lookups.
+
+## Look up a word
+
+```sh
+python3 -B extract/lookup.py barque
+python3 -B extract/lookup.py café
+python3 -B extract/lookup.py 'qu?rking'
+```
+
+The command opens `build/sqlite/oed.db` read-only. Use `--database PATH` to
+select another build. Results show the Word List spelling, IPA, and the
+entry's sense text. Stress is marked in the IPA. Plain spellings and
+definitions omit encoded legacy stress marks and preserve ordinary
+apostrophes. A variant cross-reference leads to a definition when the
+target resolves to one entry. Unknown legacy entities remain visible
+as source tokens.
+
+Run the CLI tests with `python3 -B extract/test_lookup_db.py`.

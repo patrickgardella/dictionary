@@ -72,7 +72,7 @@ Source: `extract/step1_dump.c` run against `~/projects/dosbox/d-drive/OED2.DAT`,
 
 **Evidence:** Manual inspection of entry text at interior locators:
 - **Oxford variants** (rows 267121–267135, 267140–267149): All point into the main Oxford entry (entry_start=31536732). The entry contains `<sub><bl>Oxford accent</bl>`, `<sub><bl>Oxford bags</bl>`, `<sub><bl>Oxford blue</bl>`, etc. Each variant row's locator targets one of these `<bl>` elements.
-- **QUARKING** (row 314469, locator=0x023d87b6): Points into QUARK v. entry (entry_start=37586859). The entry contains `<bl>&sm.quarking</bl>` (small-caps bold) at that position.
+- **QUARKING** (row 314469, locator=0x023d87b6): Points into QUARK v. entry (entry_start=37586859). The bold form at that position begins with the legacy stress marker `&sm.`.
 - **QUARK homograph 3** (row 314467, is_interior=0): This is a separate main entry, not a variant. Its `<hw>quark</hw>` has a cross-reference `var. <xr><x>quawk</x>...</xr></ve>` — the variant "quawk" is in a cross-reference, not at an interior locator.
 - **OXFORDIST** (row 267140, is_interior=1): Points into OXFORDISM entry (entry_start=31541325). The entry contains `<sub><bl>Oxfordist</bl>`.
 
@@ -233,6 +233,12 @@ Built `extract/oed_dump.c` with the local `oed_data.c` (refactored):
 **Confirmed.** Twenty entries were captured in the off-screen DOSBox-X session. The headword pronunciations in the dictionary, quark, thought and church captures correspond to the converted pronunciations with renderer-controlled `R` omitted. The captured pages did not establish the rendering of every rare glyph in its entry context. The original font supplied the glyph evidence for those codes. The captures and glyph sheet are in `build/ipa/` and `build/entity-verification/session/fresh/`. The full code and character counts are in `build/ipa/pronunciation-report.json`.
 
 **Confirmed.** The completed database at `build/sqlite/oed.db` has one pronunciation row per original `<ph>`. The host verification suite checks the CD checksum, all pronunciation code strings and IPA conversions, SQLite integrity and references, 1,000 portable entry reads, 20 accent pairs and 12 wildcard patterns.
+
+### Plain-text lookup formatting
+
+**Confirmed.** The original entity renderer at `1000:71e0` emits quote-shaped characters for `&sm.` and `&smm.`. The derived definitions in the entry at locator `0x01c17469` start their spellings with `&sm.`; the next homograph at `0x01c175bd` also starts its headword with that entity. These entities occur at syllable boundaries, distinct from literal apostrophes in the markup.
+
+**Confirmed.** The period immediately after the header at `0x01c17469` was left on its own line after the CLI removed the header. The CLI now drops that separator and standalone period fragments. It removes encoded stress markers from definition text and from spellings when their source markup identifies them, preserving IPA and literal apostrophes.
 
 ### Remaining work for later steps:
 
