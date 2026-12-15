@@ -1,6 +1,6 @@
 # Plan: headword look-up database in SQLite
 
-Written 2026-12-10. Status as of 2026-12-14: the SQLite database at `build/sqlite/oed.db` includes all Word List rows and Unicode IPA. The host verification suite passes. Off-screen captures verified representative Word List and pronunciation displays, and the original phonetics font provides evidence for all code bytes.
+Written 2026-12-10. Status as of 2026-12-15: a clean rebuild from commit `d8c8e87` and the CD passed the host verification suite. Off-screen captures verified representative Word List and pronunciation displays, and the original phonetics font provides evidence for all code bytes. Two interior Word List rows resolve to their containing entry but still lack passage anchors. See the [clean rebuild findings](CD-FORMAT-FINDINGS.md#clean-rebuild-verification-2026-12-15).
 
 ## Goal
 
