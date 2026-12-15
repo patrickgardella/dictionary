@@ -53,6 +53,65 @@ fn pane(title: String, active: bool) -> Block<'static> {
         .border_style(if active { Color::Cyan } else { Color::DarkGray })
 }
 
+// Apply terminal spacing after rendering so CLI comparisons still check the content.
+fn entry_lines(body: &str, width: usize) -> Vec<String> {
+    use std::sync::LazyLock;
+    static LABEL: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"^(?:(?:[0-9]+[a-z]?|[IVXLCDM]+|[a-z])\. )+").unwrap());
+    let mut source = body.lines().peekable();
+    let Some(title) = source.next() else {
+        return Vec::new();
+    };
+    let mut heading = title.to_owned();
+    while let Some(ipa) = source.next_if(|line| line.starts_with("IPA /")) {
+        if heading.width() + 3 + ipa.width() <= width {
+            heading.push_str(" — ");
+        } else {
+            heading.push('\n');
+        }
+        heading.push_str(ipa);
+    }
+    let options = textwrap::Options::new(width).wrap_algorithm(textwrap::WrapAlgorithm::FirstFit);
+    let mut lines: Vec<String> = textwrap::wrap(&heading, options.clone())
+        .into_iter()
+        .map(|s| s.into_owned())
+        .collect();
+    let mut previous_section = true;
+    let mut indent = String::new();
+    for line in source {
+        let section = line.starts_with("Forms: ")
+            || line.starts_with("Form: ")
+            || line.starts_with("Etymology: ")
+            || line.starts_with("See ");
+        let quote = line.starts_with("  Quotation: ");
+        if previous_section || section {
+            lines.push(String::new());
+        }
+        previous_section = section;
+        if !quote {
+            let size = LABEL.find(line).map_or(0, |m| m.end());
+            indent = " ".repeat(size.min(width / 2));
+        }
+        let padding = if quote {
+            format!("{indent}  ")
+        } else {
+            indent.clone()
+        };
+        let style = options.clone().subsequent_indent(&padding);
+        let style = if quote {
+            style.initial_indent(&indent)
+        } else {
+            style
+        };
+        lines.extend(
+            textwrap::wrap(line, style)
+                .into_iter()
+                .map(|s| s.into_owned()),
+        );
+    }
+    lines
+}
+
 impl App {
     fn begin(&mut self, restore_row: Option<i64>) -> Action {
         self.restore_row = restore_row;
@@ -339,13 +398,7 @@ impl App {
                 .map(|s| s.len() + 1)
                 .sum();
             self.width = width;
-            self.lines = textwrap::wrap(
-                &self.body,
-                textwrap::Options::new(width).wrap_algorithm(textwrap::WrapAlgorithm::FirstFit),
-            )
-            .into_iter()
-            .map(|s| s.into_owned())
-            .collect();
+            self.lines = entry_lines(&self.body, width);
             let mut offset = 0;
             self.scroll = self
                 .lines
@@ -405,6 +458,32 @@ mod tests {
             label: format!("moonbell {row}"),
         }
     }
+    #[test]
+    fn entry_spacing_groups_the_heading_and_keeps_senses_together() {
+        let body = "bell\nIPA /bɛl/\n1a. A small bell with a handle.\n1b. A sound.\n2. A shape.\nEtymology: Example.";
+        assert_eq!(
+            entry_lines(body, 22),
+            [
+                "bell — IPA /bɛl/",
+                "",
+                "1a. A small bell with",
+                "    a handle.",
+                "1b. A sound.",
+                "2. A shape.",
+                "",
+                "Etymology: Example."
+            ]
+        );
+        assert_eq!(
+            entry_lines("bell\n1. A sound.", 24),
+            ["bell", "", "1. A sound."]
+        );
+        assert_eq!(
+            entry_lines("moonbell\nIPA /a/\nIPA /i/\nA sound.", 12),
+            ["moonbell", "IPA /a/", "IPA /i/", "", "A sound."]
+        );
+    }
+
     #[test]
     fn navigation_and_resize_preserve_the_selected_result() {
         let mut app = App::default();
