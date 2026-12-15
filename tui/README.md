@@ -22,7 +22,18 @@ At 76 columns or wider, selecting a result previews its entry on the right. At s
 | Results or entry | Page Up/Down moves by page. Home/End jumps. `/` starts a fresh query. `q` quits. |
 | Anywhere | Ctrl-C quits. |
 
-Results use the CLI's default ranking and sections. Each row opens independently, including rows sharing an entry. The list uses stored spellings, which can include legacy stress marks. The reader resolves these from the selected entry. Two interior rows lack passage anchors and show an unavailable message. Forms, etymology, quotations, and original-order controls remain available through the [testing CLI](../extract/README.md).
+## Display controls
+
+Use these keys in the results or entry pane. A highlighted plus sign marks each enabled option. Settings apply to subsequent searches until you quit. The search field treats these keys as text.
+
+| Key | Toggle |
+| --- | --- |
+| `f` | Dated spelling forms |
+| `e` | Etymology, including inline IPA |
+| `Q` (Shift-Q) | Quotations alongside their senses. Lowercase `q` quits. |
+| `o` | Original Word List order. Press again to restore ranked order. |
+
+The reader starts with the CLI's default ranking and sections. Changing order keeps the same row selected. Changing content returns to the top of the entry. Each row opens independently, including rows sharing an entry. The list uses stored spellings, which can include legacy stress marks. The reader resolves these from the selected entry. Two interior rows lack passage anchors and show an unavailable message.
 
 ## Verification
 
@@ -34,6 +45,6 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --release --test local -- --ignored --nocapture
 ```
 
-The local checks compare ordered row IDs and sampled entry text with the Python CLI, including both missing anchors. They also time a full wildcard scan. Entry text stays in memory. These checks do not establish original Windows display parity.
+The local checks compare ordered row IDs and sampled entry text with the Python CLI in both default and original order, including all optional sections in the original-order pass and both missing anchors. They also time a full wildcard scan. Entry text stays in memory. These checks do not establish original Windows display parity.
 
-For a terminal smoke test, search for `quark`, select another row, press Enter, narrow the terminal and return with Esc. Widen it again, search for `and`, and page down in the entry. Start a `*` search and promptly replace it with `dictionary`. Quit and check that the shell echoes input normally.
+For a terminal smoke test, search for `quark`, select another row, press Enter, narrow the terminal and return with Esc. Widen it again, search for `and`, and page down in the entry. Toggle `f`, `e`, and `Q` independently and together. Switch order with `o` and verify the selection stays on the same row. Start a `*` search and promptly replace it with `dictionary`. Quit and check that the shell echoes input normally.

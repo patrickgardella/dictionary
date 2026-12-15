@@ -24,7 +24,11 @@ pub enum Action {
 
 #[derive(Default)]
 pub struct App {
-    pub input: String,
+    input: String,
+    pub query: String,
+    pub original: bool,
+    pub sections: oed_tui::render::Sections,
+    restore_row: Option<i64>,
     cursor: usize,
     focus: Focus,
     pub hits: Vec<Hit>,
@@ -50,8 +54,35 @@ fn pane(title: String, active: bool) -> Block<'static> {
 }
 
 impl App {
+    fn begin(&mut self, restore_row: Option<i64>) -> Action {
+        self.restore_row = restore_row;
+        self.hits.clear();
+        self.selected = 0;
+        self.message.clear();
+        self.busy = true;
+        if restore_row.is_none() {
+            self.set_body(String::new());
+        }
+        Action::Search
+    }
+
+    pub fn restoring(&self) -> bool {
+        self.restore_row.is_some()
+    }
+
+    pub fn append(&mut self, rows: Vec<Hit>) {
+        if let Some(target) = self.restore_row
+            && let Some(index) = rows.iter().position(|hit| hit.row == target)
+        {
+            self.selected = self.hits.len() + index;
+            self.restore_row = None;
+        }
+        self.hits.extend(rows);
+    }
+
     pub fn finish(&mut self, result: anyhow::Result<()>) {
         self.busy = false;
+        self.restore_row = None;
         if let Err(e) = result {
             self.hits.clear();
             self.message = safe(&e.to_string());
@@ -81,13 +112,9 @@ impl App {
             .map_or(self.cursor, |g| self.cursor + g.len());
         match key.code {
             Enter => {
-                self.hits.clear();
-                self.selected = 0;
-                self.message.clear();
-                self.busy = true;
+                self.query.clone_from(&self.input);
                 self.focus = Focus::Results;
-                self.set_body(String::new());
-                return Action::Search;
+                return self.begin(None);
             }
             Esc | Down if !self.hits.is_empty() => self.focus = Focus::Results,
             Esc => return Action::Quit,
@@ -126,6 +153,16 @@ impl App {
         let page = self.height.saturating_sub(1).max(1);
         let reading = self.focus == Focus::Entry;
         match key.code {
+            Char('f') => self.sections.forms ^= true,
+            Char('e') => self.sections.etymology ^= true,
+            Char('Q') => self.sections.quotations ^= true,
+            Char('o') => {
+                self.original ^= true;
+                let row = self
+                    .restore_row
+                    .or_else(|| self.hits.get(self.selected).map(|hit| hit.row));
+                return self.begin(row);
+            }
             Char('q') => return Action::Quit,
             Char('/') => {
                 self.input.clear();
@@ -143,6 +180,7 @@ impl App {
             }
             Left if reading => self.focus = Focus::Results,
             Up | Down | PageUp | PageDown | Home | End => {
+                self.restore_row = None;
                 let (pos, max) = if reading {
                     (
                         &mut self.scroll,
@@ -172,9 +210,10 @@ impl App {
             f.render_widget(Paragraph::new("Enlarge terminal · Ctrl-C exits"), area);
             return;
         }
-        let [top, center, footer] = Layout::vertical([
+        let [top, center, controls, footer] = Layout::vertical([
             Constraint::Length(3),
             Constraint::Min(0),
+            Constraint::Length(1),
             Constraint::Length(1),
         ])
         .areas(area);
@@ -225,7 +264,7 @@ impl App {
                 .take(self.height)
                 .map(|(i, hit)| {
                     let label = safe(&hit.label);
-                    if i == self.selected {
+                    if i == self.selected && !self.restoring() {
                         Line::from(format!(" › {label}")).black().on_cyan().bold()
                     } else {
                         Line::from(format!("   {label}"))
@@ -248,6 +287,39 @@ impl App {
         }
         if split || reading {
             self.entry(f, right, reading);
+        }
+        if !editing {
+            let names = if area.width >= 60 {
+                [
+                    "f Forms",
+                    "e Etymology",
+                    "Q Quotations",
+                    "o Word List order",
+                ]
+            } else if area.width >= 38 {
+                ["f Forms", "e Etym", "Q Quotes", "o CD"]
+            } else {
+                ["f", "e", "Q", "o CD"]
+            };
+            let states = [
+                self.sections.forms,
+                self.sections.etymology,
+                self.sections.quotations,
+                self.original,
+            ];
+            let spans = names
+                .into_iter()
+                .zip(states)
+                .map(|(label, on)| {
+                    let text = format!(" {}{label} ", if on { "+" } else { " " });
+                    if on {
+                        text.black().on_cyan()
+                    } else {
+                        text.gray()
+                    }
+                })
+                .collect::<Vec<_>>();
+            f.render_widget(Line::from(spans), controls);
         }
         let help = match self.focus {
             Focus::Search => " Enter search   Ctrl-U clear   * any length   ? one   Ctrl-C quit",
@@ -378,5 +450,41 @@ mod tests {
         assert!(app.focus == Focus::Entry);
         assert_eq!(app.input, "ace");
         assert_eq!(press(&mut app, Char('q')), Action::Quit);
+    }
+
+    #[test]
+    fn controls_preserve_the_selected_row_and_allow_literal_input() {
+        let mut app = App::default();
+        for c in "feoQ".chars() {
+            press(&mut app, Char(c));
+        }
+        assert_eq!(app.input, "feoQ");
+        press(&mut app, Enter);
+        app.append(vec![hit(3), hit(1)]);
+        app.finish(Ok(()));
+        press(&mut app, Enter);
+        for c in "feQ".chars() {
+            press(&mut app, Char(c));
+        }
+        assert!(app.sections.forms && app.sections.etymology && app.sections.quotations);
+        press(&mut app, Char('f'));
+        assert!(!app.sections.forms && app.sections.etymology && app.sections.quotations);
+        app.set_body("A long entry. ".repeat(120));
+        draw(&mut app, 90);
+        press(&mut app, PageDown);
+        assert_eq!(press(&mut app, Char('o')), Action::Search);
+        assert!(app.original);
+        app.append(vec![hit(1)]);
+        app.append(vec![hit(3)]);
+        app.finish(Ok(()));
+        assert_eq!(app.selected, 1);
+        assert!(app.scroll > 0);
+        assert!(app.focus == Focus::Entry);
+        assert!(draw(&mut app, 90).contains("+Q Quotations"));
+        press(&mut app, Char('/'));
+        press(&mut app, Char('a'));
+        press(&mut app, Enter);
+        assert!(app.original && app.sections.quotations);
+        assert_eq!(app.query, "a");
     }
 }

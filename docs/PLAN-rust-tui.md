@@ -2,7 +2,7 @@
 
 Status 2026-12-15 — [First Rust TUI build](../tui/README.md) ready for operator review. The modern application remains a later phase.
 
-The host suite passed with 11 synthetic tests. A local comparison matched ordered IDs across 14 searches and the CLI text for 54 selected results. A pseudo-terminal smoke test covered navigation, resize, replacement searches, and shell restoration. No new emulator comparison was made.
+The synthetic host tests passed. A local comparison matched ordered IDs for 14 queries in both orders and the CLI text for 108 result displays across the default and expanded views. A pseudo-terminal smoke test covered navigation, resize, replacement searches, and shell restoration. No new emulator comparison was made.
 
 A reader should be able to look up a word, choose among matches, read a long entry, and return to the same result list for another selection without restarting the program.
 
@@ -12,13 +12,13 @@ Use split panes with search results on the left and the selected entry on the ri
 
 ## 1. Review the interaction
 
-Review the working build with a single match, several homographs, a variant, and a narrow terminal. The first build automatically focuses a single match. Confirm this default and the key bindings with the operator.
+Review the working build with a single match, several homographs, a variant, and a narrow terminal. The operator confirmed automatic reading for a single match and keyboard preview for multiple matches.
 
-First build for review
+Approved interaction
 
 - Submit a headword or pattern from a search field. Keep it editable after a miss.
 - Move through labeled results with the arrow keys. Update the right pane as the selection moves. Enter focuses the entry or opens it on a narrow terminal. Page Up and Page Down scroll it. Escape returns focus to the results without losing the selection or scroll position.
-- Show the CLI's default content first. Decide whether forms, etymology, quotations, and original Word List ordering need controls in the first release.
+- Open a single match automatically. Start with the CLI's default content and ranking. Include independent controls for forms, etymology, quotations, and original Word List order in the first release. See the [key bindings](../tui/README.md#display-controls).
 
 Keep the [agreed search scope](../README.md) throughout. Full-text search, a query language, audio, and the modern application's design remain outside this phase.
 

@@ -56,7 +56,7 @@ impl Drop for Search {
     }
 }
 impl Search {
-    fn start(path: PathBuf, query: String) -> Self {
+    fn start(path: PathBuf, query: String, original: bool) -> Self {
         let (tx, rx) = mpsc::sync_channel(8);
         let cancelled = Arc::new(AtomicBool::new(false));
         let stop = cancelled.clone();
@@ -64,7 +64,9 @@ impl Search {
             let run = || {
                 let db = open(&path)?;
                 db.progress_handler(2000, Some(move || stop.load(Ordering::Relaxed)));
-                lookup::batches(&db, &query, |rows| tx.send(Update::Batch(rows)).is_ok())
+                lookup::ordered_batches(&db, &query, original, |rows| {
+                    tx.send(Update::Batch(rows)).is_ok()
+                })
             };
             let _ = tx.send(Update::Done(run()));
         });
@@ -75,17 +77,18 @@ impl Search {
 fn run(path: PathBuf, db: Connection, terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
     let mut app = App::default();
     let mut search: Option<Search> = None;
-    let (requests, work) = mpsc::channel::<Hit>();
+    let (requests, work) = mpsc::channel::<(Hit, render::Sections)>();
     let (results, rendered) = mpsc::channel();
     thread::spawn(move || {
-        while let Ok(mut hit) = work.recv() {
+        while let Ok(mut request) = work.recv() {
             // Skip intermediate selections during fast keyboard navigation.
             for newer in work.try_iter() {
-                hit = newer;
+                request = newer;
             }
-            let body = render::render(&db, &hit)
+            let (hit, sections) = request;
+            let body = render::render_with(&db, &hit, sections)
                 .unwrap_or_else(|e| format!("Cannot display this entry: {e:#}"));
-            if results.send((hit.row, body)).is_err() {
+            if results.send(((hit.row, sections), body)).is_err() {
                 break;
             }
         }
@@ -98,7 +101,7 @@ fn run(path: PathBuf, db: Connection, terminal: &mut ratatui::DefaultTerminal) -
             for update in job.rx.try_iter().take(64) {
                 dirty = true;
                 match update {
-                    Update::Batch(rows) => app.hits.extend(rows),
+                    Update::Batch(rows) => app.append(rows),
                     Update::Done(result) => {
                         app.finish(result);
                         finished = true;
@@ -110,12 +113,14 @@ fn run(path: PathBuf, db: Connection, terminal: &mut ratatui::DefaultTerminal) -
             }
         }
         let selected = app.hits.get(app.selected);
-        if selected.map(|h| h.row) != requested {
-            requested = selected.map(|h| h.row);
+        if !app.restoring() && selected.map(|h| (h.row, app.sections)) != requested {
+            requested = selected.map(|h| (h.row, app.sections));
             let next = selected.cloned();
             app.set_body(String::new());
             if let Some(hit) = next {
-                requests.send(hit).context("Entry reader stopped")?;
+                requests
+                    .send((hit, app.sections))
+                    .context("Entry reader stopped")?;
             }
             dirty = true;
         }
@@ -137,8 +142,10 @@ fn run(path: PathBuf, db: Connection, terminal: &mut ratatui::DefaultTerminal) -
             Event::Key(key) if key.kind != KeyEventKind::Release => match app.key(key) {
                 ui::Action::Quit => break,
                 ui::Action::Search => {
-                    search = Some(Search::start(path.clone(), app.input.clone()));
-                    requested = None;
+                    search = Some(Search::start(path.clone(), app.query.clone(), app.original));
+                    if !app.restoring() {
+                        requested = None;
+                    }
                 }
                 ui::Action::None => {}
             },

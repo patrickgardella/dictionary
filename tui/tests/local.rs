@@ -34,54 +34,71 @@ fn compare_cli() -> anyhow::Result<()> {
     }
     let mut mismatches = 0;
     let mut checked = 0;
-    for query in queries {
-        let start = Instant::now();
-        let hits = lookup::search(&db, &query)?;
-        eprintln!("{query}: {} matches in {:?}", hits.len(), start.elapsed());
-        let reference = Command::new("python3")
-            .args([
-                "-B",
-                "-c",
-                r#"
+    for original in [false, true] {
+        for query in &queries {
+            let start = Instant::now();
+            let mut hits = Vec::new();
+            lookup::ordered_batches(&db, query, original, |batch| {
+                hits.extend(batch);
+                true
+            })?;
+            eprintln!("{query}: {} matches in {:?}", hits.len(), start.elapsed());
+            let reference = Command::new("python3")
+                .args([
+                    "-B",
+                    "-c",
+                    r#"
 import sys, sqlite3, lookup
 db = sqlite3.connect('file:../build/sqlite/oed.db?mode=ro', uri=True)
-for i, hit in enumerate(lookup.lookup(db,sys.argv[1])):
+original=sys.argv[2]=='original'
+sections=lookup.DisplaySections(original,original,original)
+for i, hit in enumerate(lookup.lookup(db,sys.argv[1],word_list_order=original)):
     print(hit.row)
     if i < 8 or hit.row in (288973,473251):
-        lines=list(lookup.render_match(db,hit,1))
+        lines=list(lookup.render_match(db,hit,1,sections=sections))
         print('\n'.join(s[3:] for s in lines),end='')
     print(end='\0')
 "#,
-                &query,
-            ])
-            .env("PYTHONPATH", "../extract")
-            .output()?;
-        assert!(reference.status.success(), "CLI failed for {query}");
-        let text = String::from_utf8(reference.stdout)?;
-        let rows = text.split_terminator('\0').collect::<Vec<_>>();
-        assert_eq!(hits.len(), rows.len());
-        for (hit, record) in hits.iter().zip(rows) {
-            let (id, body) = record.split_once('\n').unwrap();
-            assert_eq!(hit.row, id.parse::<i64>()?);
-            if body.is_empty() {
-                continue;
-            }
-            checked += 1;
-            let actual = render::render(&db, hit)?;
-            if actual != body {
-                let line = actual
-                    .lines()
-                    .zip(body.lines())
-                    .take_while(|(a, b)| a == b)
-                    .count()
-                    + 1;
-                eprintln!(
-                    "row {} differs at line {line} ({} vs {} bytes)",
-                    hit.row,
-                    actual.len(),
-                    body.len()
-                );
-                mismatches += 1;
+                    query,
+                    if original { "original" } else { "ranked" },
+                ])
+                .env("PYTHONPATH", "../extract")
+                .output()?;
+            assert!(reference.status.success(), "CLI failed for {query}");
+            let text = String::from_utf8(reference.stdout)?;
+            let rows = text.split_terminator('\0').collect::<Vec<_>>();
+            assert_eq!(hits.len(), rows.len());
+            for (hit, record) in hits.iter().zip(rows) {
+                let (id, body) = record.split_once('\n').unwrap();
+                assert_eq!(hit.row, id.parse::<i64>()?);
+                if body.is_empty() {
+                    continue;
+                }
+                checked += 1;
+                let actual = render::render_with(
+                    &db,
+                    hit,
+                    render::Sections {
+                        forms: original,
+                        etymology: original,
+                        quotations: original,
+                    },
+                )?;
+                if actual != body {
+                    let line = actual
+                        .lines()
+                        .zip(body.lines())
+                        .take_while(|(a, b)| a == b)
+                        .count()
+                        + 1;
+                    eprintln!(
+                        "row {} differs at line {line} ({} vs {} bytes)",
+                        hit.row,
+                        actual.len(),
+                        body.len()
+                    );
+                    mismatches += 1;
+                }
             }
         }
     }

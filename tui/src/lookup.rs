@@ -85,7 +85,16 @@ pub fn search(db: &Connection, query: &str) -> Result<Vec<Hit>> {
 }
 
 /// Stream one ordered query. Returning false drops the SQLite cursor immediately.
-pub fn batches(db: &Connection, query: &str, mut send: impl FnMut(Vec<Hit>) -> bool) -> Result<()> {
+pub fn batches(db: &Connection, query: &str, send: impl FnMut(Vec<Hit>) -> bool) -> Result<()> {
+    ordered_batches(db, query, false, send)
+}
+
+pub fn ordered_batches(
+    db: &Connection,
+    query: &str,
+    original: bool,
+    mut send: impl FnMut(Vec<Hit>) -> bool,
+) -> Result<()> {
     const SIZE: usize = 128;
     let display: String = query.trim().nfc().collect();
     let key = fold(&display)?;
@@ -103,13 +112,22 @@ pub fn batches(db: &Connection, query: &str, mut send: impl FnMut(Vec<Hit>) -> b
     } else {
         ("NULL", "")
     };
+    let order = if original {
+        "h.row"
+    } else {
+        "h.is_variant, (h.display = ?2) DESC, h.row"
+    };
     let mut stmt = db.prepare_cached(&format!(
         "SELECT h.row, h.display, h.entry_id, h.locator, h.is_variant, {field}
          FROM headwords h {join}
          WHERE h.key {operator} ?1
-         ORDER BY h.is_variant, (h.display = ?2) DESC, h.row"
+         ORDER BY {order}"
     ))?;
-    let mut rows = stmt.query([key, display])?;
+    let mut rows = if original {
+        stmt.query([key])?
+    } else {
+        stmt.query([key, display])?
+    };
     let mut hits = Vec::with_capacity(SIZE);
     while let Some(row) = rows.next()? {
         let spelling: String = row.get(1)?;

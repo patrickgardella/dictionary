@@ -154,46 +154,158 @@ impl Entry {
     }
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Sections {
+    pub forms: bool,
+    pub etymology: bool,
+    pub quotations: bool,
+}
+
+fn quotation(fragment: &str, lines: &mut Vec<String>) {
+    let spaced = re!(r">(<(?:qd|a|w|lc|qt)(?:\s|>))").replace_all(fragment, "> $1");
+    let text = plain(&spaced);
+    if !text.is_empty() {
+        lines.push(format!("  Quotation: {text}"));
+    }
+}
+
+fn quotations(content: &str, lines: &mut Vec<String>) {
+    // A group can have citations outside its individual quotation tags.
+    let mut previous = 0;
+    for quote in re!(r"(?s)<q(?:\s[^>]*)?>(.*?)</q>").captures_iter(content) {
+        let item = quote.get(0).unwrap();
+        quotation(&content[previous..item.start()], lines);
+        quotation(&quote[1], lines);
+        previous = item.end();
+    }
+    quotation(&content[previous..], lines);
+}
+
 // Each section is consumed as a unit so nested quotation text cannot bleed
 // into definitions. The original markup is SGML-like, not well-formed XML.
-fn definitions(markup: &str, lines: &mut Vec<String>) {
+fn section_body(
+    db: &Connection,
+    entry: &Entry,
+    passage: Option<&Passage>,
+    enabled: Sections,
+) -> Result<String> {
+    let (start, markup) = passage.map_or((0, entry.markup.as_str()), |p| {
+        (p.start, &entry.markup[p.start..p.end])
+    });
     let sections = re!(
         r"(?s)<hg(?:\s[^>]*)?>.*?</hg>|<etym(?:\s[^>]*)?>.*?</etym>|<vfl(?:\s[^>]*)?>.*?</vfl>|<qp(?:\s[^>]*)?>.*?</qp>|<q(?:\s[^>]*)?>.*?</q>|<pr(?:\s[^>]*)?>.*?</pr>|<ph(?:\s[^>]*)?>.*?</ph>"
     );
-    let body = sections.replace_all(markup, " ");
+    // Sequence numbers belong to the whole entry, even inside an interior passage.
+    let ph = re!(r"<ph(?:\s[^>]*)?>[^<]*</ph>");
+    let mut forms = ph.find_iter(&entry.markup).enumerate().peekable();
+    let mut body = String::new();
+    let mut previous = 0;
+    for section in sections.find_iter(markup) {
+        body.push_str(&markup[previous..section.start()]);
+        previous = section.end();
+        let block = section.as_str();
+        if (enabled.forms && block.starts_with("<vfl"))
+            || (enabled.etymology && block.starts_with("<etym"))
+        {
+            let mut pos = 0;
+            for form in ph.find_iter(block) {
+                body.push_str(&block[pos..form.start()]);
+                let offset = start + section.start() + form.start();
+                while forms.peek().is_some_and(|(_, m)| m.start() < offset) {
+                    forms.next();
+                }
+                let (seq, _) = forms
+                    .next_if(|(_, m)| m.start() == offset)
+                    .ok_or_else(|| anyhow::anyhow!("Missing pronunciation at byte {offset}"))?;
+                let ipa: String = db
+                    .prepare_cached(
+                        "SELECT ipa FROM pronunciations WHERE entry_id = ? AND seq = ?",
+                    )?
+                    .query_row((entry.id, seq), |row| row.get(0))?;
+                body.push_str(&format!("/{ipa}/"));
+                pos = form.end();
+            }
+            body.push_str(&block[pos..]);
+        } else if enabled.quotations && block.starts_with("<q") {
+            body.push_str(block);
+        } else {
+            body.push(' ');
+        }
+    }
+    body.push_str(&markup[previous..]);
+    Ok(body)
+}
+
+fn definitions(
+    db: &Connection,
+    entry: &Entry,
+    passage: Option<&Passage>,
+    enabled: Sections,
+    lines: &mut Vec<String>,
+) -> Result<()> {
+    let body = section_body(db, entry, passage, enabled)?;
     let body = re!(r"^(<(?:e|ve)(?:\s[^>]*)?>)\s*\.(\s|<|$)").replace(&body, "$1$2");
     let mut scope: Vec<(&str, &str)> = Vec::new();
     let mut previous = 0;
-    if !re!(r"^<ve(?:\s|>)").is_match(&body) {
-        for tag in re!(r"<(/?)(s\d[a-z]*)(?:\s[^>]*)?>").captures_iter(&body) {
-            let item = tag.get(0).unwrap();
-            let text = plain(&body[previous..item.start()]);
-            if !text.is_empty() && text != "." {
-                let mut line = String::new();
-                for (_, label) in &scope {
-                    if !label.is_empty() {
-                        line.push_str(label);
-                        line.push_str(". ");
-                    }
+    let variant = re!(r"^<ve(?:\s|>)").is_match(&body);
+    let items = re!(
+        r"(?s)<(?P<closing>/?)(?P<sense>s\d[a-z]*)(?:\s[^>]*)?>|<vfl(?:\s[^>]*)?>(?P<forms>.*?)</vfl>|<etym(?:\s[^>]*)?>(?P<etym>.*?)</etym>|<qp(?:\s[^>]*)?>(?P<group>.*?)</qp>|<q(?:\s[^>]*)?>(?P<quote>.*?)</q>"
+    );
+    for tag in items.captures_iter(&body) {
+        if variant && tag.name("sense").is_some() {
+            continue;
+        }
+        let item = tag.get(0).unwrap();
+        let text = plain(&body[previous..item.start()]);
+        if !text.is_empty() && text != "." {
+            let mut line = String::new();
+            for (_, label) in &scope {
+                if !label.is_empty() {
+                    line.push_str(label);
+                    line.push_str(". ");
                 }
-                line.push_str(&text);
-                lines.push(line);
             }
-            previous = item.end();
-            let name = tag.get(2).unwrap().as_str();
-            if tag[1].is_empty() {
-                let label =
-                    content(re!(r"\snum=([^\s>]+)"), item.as_str()).trim_matches(['\'', '"']);
-                scope.push((name, label));
-            } else if let Some(index) = scope.iter().rposition(|(n, _)| *n == name) {
-                scope.truncate(index);
+            line.push_str(&text);
+            lines.push(line);
+        }
+        previous = item.end();
+        if let Some(forms) = tag.name("forms") {
+            let text = plain(forms.as_str());
+            if text.starts_with("Form:") || text.starts_with("Forms:") {
+                lines.push(text);
+            } else if !text.is_empty() {
+                lines.push(format!("Forms: {text}"));
             }
+            continue;
+        }
+        if let Some(etym) = tag.name("etym") {
+            let text = plain(etym.as_str());
+            if !text.is_empty() {
+                lines.push(format!("Etymology: {text}"));
+            }
+            continue;
+        }
+        if let Some(group) = tag.name("group") {
+            quotations(group.as_str(), lines);
+            continue;
+        }
+        if let Some(quote) = tag.name("quote") {
+            quotation(quote.as_str(), lines);
+            continue;
+        }
+        let name = tag.name("sense").unwrap().as_str();
+        if tag["closing"].is_empty() {
+            let label = content(re!(r"\snum=([^\s>]+)"), item.as_str()).trim_matches(['\'', '"']);
+            scope.push((name, label));
+        } else if let Some(index) = scope.iter().rposition(|(n, _)| *n == name) {
+            scope.truncate(index);
         }
     }
     let trailing = plain(&body[previous..]);
     if !trailing.is_empty() && trailing != "." {
         lines.push(trailing);
     }
+    Ok(())
 }
 
 #[derive(Debug, PartialEq)]
@@ -333,6 +445,10 @@ fn pronunciations(
 }
 
 pub fn render(db: &Connection, hit: &Hit) -> Result<String> {
+    render_with(db, hit, Sections::default())
+}
+
+pub fn render_with(db: &Connection, hit: &Hit, sections: Sections) -> Result<String> {
     let mut entry = Entry::load(db, hit.entry_id)?;
     let mut lines = Vec::new();
     let spelling = visible(&entry.markup, &hit.spelling);
@@ -344,7 +460,7 @@ pub fn render(db: &Connection, hit: &Hit) -> Result<String> {
             [hit.entry_id, hit.locator], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
         if let Some(p) = bounds.and_then(|(a, b)| passage_at(&entry.markup, a, b)) {
             pronunciations(db, &entry, Some(&p), &mut lines)?;
-            definitions(&entry.markup[p.start..p.end], &mut lines);
+            definitions(db, &entry, Some(&p), sections, &mut lines)?;
         } else {
             lines.push(format!(
                 "Passage unavailable at CD locator 0x{:08x}.",
@@ -365,7 +481,7 @@ pub fn render(db: &Connection, hit: &Hit) -> Result<String> {
         let mut seen = HashSet::from([entry.id]);
         loop {
             pronunciations(db, &entry, None, &mut lines)?;
-            definitions(&entry.markup, &mut lines);
+            definitions(db, &entry, None, sections, &mut lines)?;
             let Some(next) = entry.reference(db)? else {
                 break;
             };
@@ -461,6 +577,83 @@ mod tests {
             "two (in parent)\nIPA /o/ (rare)\none , two Shared gloss."
         );
         assert!(passage_at(markup, 0, markup.len()).is_none());
+    }
+
+    #[test]
+    fn optional_sections_keep_sense_order_and_preserve_quotation_groups() {
+        let db = fixture();
+        let markup = "<e><vfl>Form: moonbel</vfl><etym>From <ph>a</ph>.</etym>\
+            <s4 num=1>First.<qp><q><qd>1800</qd><a>Writer</a><qt>Example.</qt></q>\
+            Citation.<q>Second example.</q></qp>More.</s4><s4 num=2>Next.<q>Last.</q></s4></e>";
+        db.execute("INSERT INTO entries VALUES(1,'moonbell',?)", [markup])
+            .unwrap();
+        db.execute_batch(
+            "INSERT INTO headwords VALUES(0,'MOONBELL','moonbell',0,1,1);
+                          INSERT INTO pronunciations VALUES(1,0,'ɑ',NULL);",
+        )
+        .unwrap();
+        let hit = &lookup::search(&db, "moonbell").unwrap()[0];
+        for mask in 0..8 {
+            let sections = Sections {
+                forms: mask & 1 != 0,
+                etymology: mask & 2 != 0,
+                quotations: mask & 4 != 0,
+            };
+            let mut expected = vec!["moonbell"];
+            if sections.forms {
+                expected.push("Form: moonbel");
+            }
+            if sections.etymology {
+                expected.push("Etymology: From /ɑ/.");
+            }
+            if sections.quotations {
+                expected.extend([
+                    "1. First.",
+                    "  Quotation: 1800 Writer Example.",
+                    "  Quotation: Citation.",
+                    "  Quotation: Second example.",
+                    "1. More.",
+                    "2. Next.",
+                    "  Quotation: Last.",
+                ]);
+            } else {
+                expected.extend(["1. First. More.", "2. Next."]);
+            }
+            assert_eq!(
+                render_with(&db, hit, sections).unwrap(),
+                expected.join("\n")
+            );
+        }
+    }
+
+    #[test]
+    fn passage_inline_ipa_uses_parent_entry_sequence_numbers() {
+        let db = fixture();
+        let markup = "<e><etym><ph>a</ph></etym><sub><bl>two</bl><vfl>twe <ph>b</ph></vfl><etym><ph>c</ph></etym></sub></e>";
+        db.execute("INSERT INTO entries VALUES(1,'parent',?)", [markup])
+            .unwrap();
+        db.execute_batch("INSERT INTO headwords VALUES(0,'TWO','two',1,1,5);
+                          INSERT INTO pronunciations VALUES(1,0,'ɑ',NULL),(1,1,'β',NULL),(1,2,'ç',NULL);").unwrap();
+        let start = markup.find("<bl>").unwrap();
+        db.execute(
+            "INSERT INTO entry_locators VALUES(1,5,?,?)",
+            (start, start + 4),
+        )
+        .unwrap();
+        let hit = &lookup::search(&db, "two").unwrap()[0];
+        let mut sections = Sections {
+            etymology: true,
+            ..Sections::default()
+        };
+        assert_eq!(
+            render_with(&db, hit, sections).unwrap(),
+            "two (in parent)\ntwo\nEtymology: /ç/"
+        );
+        sections.forms = true;
+        assert_eq!(
+            render_with(&db, hit, sections).unwrap(),
+            "two (in parent)\ntwo\nForms: twe /β/\nEtymology: /ç/"
+        );
     }
 
     #[test]
