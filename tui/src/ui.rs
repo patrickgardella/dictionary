@@ -101,26 +101,28 @@ fn entry_lines(body: &str, width: usize) -> Vec<String> {
             || line.starts_with("Form: ")
             || line.starts_with("Etymology: ")
             || line.starts_with("See ");
-        let quote = line.starts_with("  Quotation: ");
+
         if previous_section || section || new_group || line == "Derivatives" {
             lines.push(String::new());
         }
         previous_section = section;
-        if !quote {
-            let size = LABEL.find(line).map_or(0, |m| m.end());
-            indent = " ".repeat(size.min(width / 2));
+        if let Some(citation) = line.strip_prefix("  Quotation: ") {
+            let first = format!("{indent}  ┃ ");
+            let rest = format!("{indent}  │ ");
+            let style = options
+                .clone()
+                .initial_indent(&first)
+                .subsequent_indent(&rest);
+            lines.extend(
+                textwrap::wrap(citation, style)
+                    .into_iter()
+                    .map(|s| s.into_owned()),
+            );
+            continue;
         }
-        let padding = if quote {
-            format!("{indent}  ")
-        } else {
-            indent.clone()
-        };
-        let style = options.clone().subsequent_indent(&padding);
-        let style = if quote {
-            style.initial_indent(&indent)
-        } else {
-            style
-        };
+        let size = LABEL.find(line).map_or(0, |m| m.end());
+        indent = " ".repeat(size.min(width / 2));
+        let style = options.clone().subsequent_indent(&indent);
         lines.extend(
             textwrap::wrap(line, style)
                 .into_iter()
@@ -556,6 +558,11 @@ impl App {
                 }
                 let mut spans = Vec::new();
                 let mut start = 0;
+                let trimmed = s.trim_start();
+                if trimmed.starts_with("┃ ") || trimmed.starts_with("│ ") {
+                    start = s.len() - trimmed.len() + '┃'.len_utf8();
+                    spans.push(s[..start].magenta().bold());
+                }
                 static MARKER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
                     regex::Regex::new(r"\[([0-9]+)\]|‹[^›]*›").unwrap()
                 });
@@ -618,6 +625,23 @@ mod tests {
             label: format!("moonbell {row}"),
         }
     }
+    #[test]
+    fn quotations_have_distinct_starts_and_wrapped_lines() {
+        let body = "bell\n1a. Sound.\n  Quotation: 1900 A ringing bell.\n  Quotation: 1920 “Bell.”\n1b. Next.";
+        assert_eq!(
+            entry_lines(body, 22),
+            [
+                "bell",
+                "",
+                "1a. Sound.",
+                "      ┃ 1900 A ringing",
+                "      │ bell.",
+                "      ┃ 1920 “Bell.”",
+                "1b. Next."
+            ]
+        );
+    }
+
     #[test]
     fn responsive_sections_respect_independent_overrides() {
         let mut app = App {
