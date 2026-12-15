@@ -28,6 +28,7 @@ class SQLiteLookupTests(unittest.TestCase):
         self.row(1, "café", 2)
         self.assertEqual([hit.row for hit in lookup(self.db, "Cafe")], [0, 1])
         self.assertEqual([hit.row for hit in lookup(self.db, "cafe\u0301")], [1, 0])
+        self.assertEqual([hit.row for hit in lookup(self.db, "cafe\u0301", word_list_order=True)], [0, 1])
         self.assertEqual([hit.row for hit in lookup(self.db, "caf?")], [0, 1])
         self.assertEqual(list(lookup(self.db, "missing")), [])
 
@@ -43,6 +44,7 @@ class SQLiteLookupTests(unittest.TestCase):
         for query in ("sample", "sam?le"):
             with self.subTest(query=query):
                 self.assertEqual([hit.row for hit in lookup(self.db, query)], [2, 3, 0, 1])
+                self.assertEqual([hit.row for hit in lookup(self.db, query, word_list_order=True)], [0, 1, 2, 3])
 
     def test_shared_entry_keeps_each_word_list_label(self):
         self.db.execute(WORD_LIST_LABEL_SCHEMA)

@@ -105,6 +105,17 @@ shared_entry = short.split("\n2. and conj 1\n", 1)[0]
 assert any(line.startswith("   Forms:") for line in shared_entry.splitlines())
 assert any(line.startswith("   Etymology:") and "/(ə)nd/" in line for line in shared_entry.splitlines())
 assert sum(line.startswith("     Quotation:") for line in shared_entry.splitlines()) == 197
+
+# The saved DOSBox-X captures highlight the first row for each of these three terms.
+for term, first, count, ranked_rows, original_heading in [
+    ("and", 10551, 9, [2, 3, 4, 8, 0, 1, 5, 6, 7], "1. and- → † angetness"),
+    ("joint", 194060, 6, [2, 3, 4, 5, 0, 1], "1. joint (in Kelly"),
+    ("seal", 350591, 11, [3, 4, 5, 6, 7, 8, 9, 10, 0, 1, 2], "1. seal (in grey"),
+]:
+    assert [match.row for match in lookup(db, term)] == [first + row for row in ranked_rows]
+    assert [match.row for match in lookup(db, term, word_list_order=True)] == list(range(first, first + count))
+    ordered_output = subprocess.check_output([*cli, "--word-list-order", term], text=True)
+    assert ordered_output.startswith(original_heading), term
 assert not db.execute("""
     SELECT entry_id, locator FROM headwords WHERE is_variant
     EXCEPT SELECT entry_id, locator FROM entry_locators LIMIT 1

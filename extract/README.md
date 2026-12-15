@@ -141,7 +141,9 @@ or combined. They apply to the entry or passage returned by the lookup.
 
 For exact and wildcard lookups, rows that start an entry appear before
 rows that point inside another entry. Within each group, exact spellings
-appear first, with CD Word List order breaking ties.
+appear first, with CD Word List order breaking ties. Use `--word-list-order`
+to list the same matches in their original CD order. For example, this
+puts `and-` first for `and`, and the passage in `Kelly` first for `joint`.
 
 To add locator boundaries to an existing database, build a separate copy.
 

@@ -80,8 +80,8 @@ class DisplaySections(NamedTuple):
     quotations: bool = False
 
 
-def lookup(db, query):
-    """Yield entry-start matches first, then matches inside other entries."""
+def lookup(db, query, *, word_list_order=False):
+    """Yield matches in ranked headword order or in their original CD row order."""
     display = normalize("NFC", query.strip())
     wildcards = "*" in display or "?" in display
     key = fold_search_key(display, wildcards=wildcards)
@@ -93,12 +93,14 @@ def lookup(db, query):
     ).fetchone()
     label_field = "labels.qualifier" if has_labels else "NULL"
     label_join = "LEFT JOIN word_list_labels AS labels USING (row)" if has_labels else ""
+    order = "h.row" if word_list_order else "h.is_variant, (h.display = ?) DESC, h.row"
+    parameters = (key,) if word_list_order else (key, display)
     for row, spelling, entry_id, locator, is_variant, qualifier in db.execute(f"""
         SELECT h.row, h.display, h.entry_id, h.locator, h.is_variant, {label_field}
         FROM headwords AS h {label_join}
         WHERE h.key {operator} ?
-        ORDER BY h.is_variant, (h.display = ?) DESC, h.row
-    """, (key, display)):
+        ORDER BY {order}
+    """, parameters):
         entry = db.execute(
             "SELECT entry_id, headword, markup FROM entries WHERE entry_id = ?", (entry_id,)
         ).fetchone()
@@ -364,6 +366,8 @@ def main(argv=None):
     parser.add_argument("query", help="headword or a pattern using * and ?")
     parser.add_argument("--database", type=Path, default=DEFAULT_DATABASE,
                         help="path to the local OED SQLite database")
+    parser.add_argument("--word-list-order", action="store_true",
+                        help="show matches in the original CD Word List order")
     parser.add_argument("-f", "--forms", action="store_true", help="show dated spelling forms")
     parser.add_argument("-e", "--etymology", action="store_true", help="show etymology")
     parser.add_argument("-q", "--quotations", action="store_true", help="show quotations with their senses")
@@ -375,7 +379,7 @@ def main(argv=None):
         with closing(sqlite3.connect(uri, uri=True)) as db:
             count = 0
             rendered_entries = {}
-            for count, match in enumerate(lookup(db, args.query), 1):
+            for count, match in enumerate(lookup(db, args.query, word_list_order=args.word_list_order), 1):
                 if count > 1:
                     print()
                 for line in render_match(db, match, count, rendered_entries, sections=sections):
