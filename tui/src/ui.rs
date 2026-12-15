@@ -49,6 +49,7 @@ pub struct App {
     pub sense: Option<String>,
     pub notice: String,
     lines: Vec<String>,
+    quote_depths: Vec<usize>,
     width: usize,
     height: usize,
     scroll: usize,
@@ -130,6 +131,31 @@ fn entry_lines(body: &str, width: usize) -> Vec<String> {
         );
     }
     lines
+}
+
+// Cache the nesting level at each line break so scrolling can start mid-quotation.
+fn quote_depths(lines: &[String]) -> Vec<usize> {
+    let mut depth: usize = 0;
+    lines
+        .iter()
+        .map(|line| {
+            let text = line.trim_start();
+            if !text.starts_with("│ ") {
+                depth = 0;
+            }
+            let initial = depth;
+            if text.starts_with("┃ ") || text.starts_with("│ ") {
+                for c in text.chars() {
+                    match c {
+                        '“' => depth += 1,
+                        '”' => depth = depth.saturating_sub(1),
+                        _ => {}
+                    }
+                }
+            }
+            initial
+        })
+        .collect()
 }
 
 impl App {
@@ -517,6 +543,7 @@ impl App {
                 .sum();
             self.width = width;
             self.lines = entry_lines(&self.body, width);
+            self.quote_depths = quote_depths(&self.lines);
             let mut offset = 0;
             self.scroll = self
                 .lines
@@ -559,17 +586,42 @@ impl App {
                 let mut spans = Vec::new();
                 let mut start = 0;
                 let trimmed = s.trim_start();
-                if trimmed.starts_with("┃ ") || trimmed.starts_with("│ ") {
+                let citation = trimmed.starts_with("┃ ") || trimmed.starts_with("│ ");
+                let mut depth = self.quote_depths[i];
+                let styled = |level: usize| {
+                    if level > 0 {
+                        Style::default().green()
+                    } else {
+                        Style::default()
+                    }
+                };
+                if citation {
                     start = s.len() - trimmed.len() + '┃'.len_utf8();
                     spans.push(s[..start].magenta().bold());
                 }
                 static MARKER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-                    regex::Regex::new(r"\[([0-9]+)\]|‹[^›]*›").unwrap()
+                    regex::Regex::new(r"\[([0-9]+)\]|‹[^›]*›|[“”]").unwrap()
                 });
                 for cap in MARKER.captures_iter(s) {
+                    let mark = cap.get(0).unwrap();
+                    if matches!(mark.as_str(), "“" | "”") {
+                        if !citation {
+                            continue;
+                        }
+                        spans.push(Span::styled(&s[start..mark.start()], styled(depth)));
+                        if mark.as_str() == "“" {
+                            depth += 1;
+                        }
+                        spans.push(Span::styled(mark.as_str(), styled(depth)));
+                        if mark.as_str() == "”" {
+                            depth = depth.saturating_sub(1);
+                        }
+                        start = mark.end();
+                        continue;
+                    }
                     if cap.get(1).is_none() {
                         let m = cap.get(0).unwrap();
-                        spans.push(Span::raw(&s[start..m.start()]));
+                        spans.push(Span::styled(&s[start..m.start()], styled(depth)));
                         spans.push(m.as_str().bold().yellow());
                         start = m.end();
                         continue;
@@ -582,7 +634,7 @@ impl App {
                         continue;
                     };
                     let m = cap.get(0).unwrap();
-                    spans.push(Span::raw(&s[start..m.start()]));
+                    spans.push(Span::styled(&s[start..m.start()], styled(depth)));
                     spans.push(if self.active == Some(id - 1) {
                         m.as_str().black().on_cyan()
                     } else {
@@ -590,7 +642,7 @@ impl App {
                     });
                     start = m.end();
                 }
-                spans.push(Span::raw(&s[start..]));
+                spans.push(Span::styled(&s[start..], styled(depth)));
                 let line = Line::from(spans);
                 if i == 0 { line.bold().yellow() } else { line }
             })
@@ -625,6 +677,43 @@ mod tests {
             label: format!("moonbell {row}"),
         }
     }
+    #[test]
+    fn quoted_words_keep_their_color_when_scrolled_past_the_citation() {
+        let mut app = App {
+            focus: Focus::Entry,
+            ..App::default()
+        };
+        app.set_body(format!(
+            "bell\n  Quotation: 1900 “Alpha {}Zulu” (note)\n  Quotation: Reference only.",
+            "word ".repeat(30)
+        ));
+        let mut terminal = Terminal::new(backend::TestBackend::new(32, 10)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let color = |t: &Terminal<backend::TestBackend>, ch: &str| {
+            t.backend()
+                .buffer()
+                .content
+                .iter()
+                .find(|cell| cell.symbol() == ch)
+                .unwrap()
+                .fg
+        };
+        assert_eq!(color(&terminal, "A"), Color::Green);
+        assert_ne!(color(&terminal, "9"), Color::Green);
+        app.scroll = app.lines.len();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        assert_eq!(color(&terminal, "Z"), Color::Green);
+        assert_ne!(color(&terminal, "("), Color::Green);
+        assert!(
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .any(|c| c.symbol() == "│" && c.fg == Color::Magenta)
+        );
+    }
+
     #[test]
     fn quotations_have_distinct_starts_and_wrapped_lines() {
         let body = "bell\n1a. Sound.\n  Quotation: 1900 A ringing bell.\n  Quotation: 1920 “Bell.”\n1b. Next.";
