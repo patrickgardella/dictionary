@@ -76,6 +76,8 @@ impl Search {
 
 fn run(path: PathBuf, db: Connection, terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
     let mut app = App::default();
+    let size = terminal.size()?;
+    app.resize(size.width, size.height);
     let mut history = Vec::new();
     let references = open(&path)?;
     let mut search: Option<Search> = None;
@@ -169,9 +171,10 @@ fn run(path: PathBuf, db: Connection, terminal: &mut ratatui::DefaultTerminal) -
                 ui::Action::Back => {
                     if let Some(previous) = history.pop() {
                         search = None;
-                        app = previous;
+                        let current = std::mem::replace(&mut app, previous);
                         app.clear_link();
                         requested = app.hits.get(app.selected).map(|h| (h.row, app.sections));
+                        app.inherit_display(&current);
                     }
                 }
                 ui::Action::Search => {
@@ -187,7 +190,7 @@ fn run(path: PathBuf, db: Connection, terminal: &mut ratatui::DefaultTerminal) -
                 }
                 ui::Action::None => {}
             },
-            Event::Resize(_, _) => (),
+            Event::Resize(columns, rows) => app.resize(columns, rows),
             _ => dirty = false,
         }
     }

@@ -33,6 +33,8 @@ pub struct App {
     pub query: String,
     pub original: bool,
     pub sections: oed_tui::render::Sections,
+    manual_etymology: bool,
+    manual_quotations: bool,
     restore_row: Option<i64>,
     cursor: usize,
     focus: Focus,
@@ -129,6 +131,22 @@ fn entry_lines(body: &str, width: usize) -> Vec<String> {
 }
 
 impl App {
+    pub fn resize(&mut self, columns: u16, rows: u16) {
+        let roomy = columns >= 100 && rows >= 28;
+        if !self.manual_etymology {
+            self.sections.etymology = roomy;
+        }
+        if !self.manual_quotations {
+            self.sections.quotations = roomy;
+        }
+    }
+
+    pub fn inherit_display(&mut self, current: &Self) {
+        self.sections = current.sections;
+        self.manual_etymology = current.manual_etymology;
+        self.manual_quotations = current.manual_quotations;
+    }
+
     fn begin(&mut self, restore_row: Option<i64>) -> Action {
         self.restore_row = restore_row;
         self.hits.clear();
@@ -184,12 +202,13 @@ impl App {
             input: link.word.clone(),
             query: link.word.clone(),
             cursor: link.word.len(),
-            sections: self.sections,
+
             original: self.original,
             linked: true,
             focus: Focus::Results,
             ..Self::default()
         };
+        next.inherit_display(self);
         if let Some(hit) = hit {
             next.hits.push(hit);
             next.focus = Focus::Entry;
@@ -289,8 +308,14 @@ impl App {
             }
             Esc if self.active.is_some() => self.active = None,
             Char('f') => self.sections.forms ^= true,
-            Char('e') => self.sections.etymology ^= true,
-            Char('Q') => self.sections.quotations ^= true,
+            Char('e') => {
+                self.manual_etymology = true;
+                self.sections.etymology ^= true;
+            }
+            Char('Q') => {
+                self.manual_quotations = true;
+                self.sections.quotations ^= true;
+            }
             Char('o') => {
                 self.original ^= true;
                 let row = self
@@ -531,9 +556,17 @@ impl App {
                 }
                 let mut spans = Vec::new();
                 let mut start = 0;
-                static MARKER: std::sync::LazyLock<regex::Regex> =
-                    std::sync::LazyLock::new(|| regex::Regex::new(r"\[([0-9]+)\]").unwrap());
+                static MARKER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                    regex::Regex::new(r"\[([0-9]+)\]|‹[^›]*›").unwrap()
+                });
                 for cap in MARKER.captures_iter(s) {
+                    if cap.get(1).is_none() {
+                        let m = cap.get(0).unwrap();
+                        spans.push(Span::raw(&s[start..m.start()]));
+                        spans.push(m.as_str().bold().yellow());
+                        start = m.end();
+                        continue;
+                    }
                     let Some(id) = cap[1]
                         .parse::<usize>()
                         .ok()
@@ -585,6 +618,31 @@ mod tests {
             label: format!("moonbell {row}"),
         }
     }
+    #[test]
+    fn responsive_sections_respect_independent_overrides() {
+        let mut app = App {
+            focus: Focus::Entry,
+            ..App::default()
+        };
+        for (w, h) in [(99, 40), (140, 27), (80, 24)] {
+            app.resize(w, h);
+            assert!(!app.sections.etymology && !app.sections.quotations);
+        }
+        app.resize(100, 28);
+        assert!(app.sections.etymology && app.sections.quotations);
+        press(&mut app, Char('e'));
+        app.resize(80, 24);
+        assert!(!app.sections.etymology && !app.sections.quotations);
+        app.resize(120, 40);
+        assert!(!app.sections.etymology && app.sections.quotations);
+        app.resize(80, 24);
+        press(&mut app, Char('Q'));
+        let mut back = App::default();
+        back.inherit_display(&app);
+        back.resize(80, 24);
+        assert!(!back.sections.etymology && back.sections.quotations);
+    }
+
     #[test]
     fn select_reference_and_open_cited_sense() {
         let mut app = App {

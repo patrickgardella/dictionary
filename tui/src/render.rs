@@ -361,7 +361,14 @@ fn definitions(
             continue;
         }
         if let Some(etym) = tag.name("etym") {
-            let text = plain(etym.as_str());
+            let text = if interactive {
+                // Preserve cited forms as visible boundaries even on monochrome terminals.
+                let marked =
+                    re!(r"(?s)<cf(?:\s[^>]*)?>(.*?)</cf>").replace_all(etym.as_str(), "‹$1›");
+                plain(&marked)
+            } else {
+                plain(etym.as_str())
+            };
             if !text.is_empty() {
                 lines.push(format!("Etymology: {text}"));
             }
@@ -665,6 +672,18 @@ mod tests {
         .unwrap();
         let hit = &lookup::search(&db, "sunbeam").unwrap()[0];
         let doc = document(&db, hit, Sections::default()).unwrap();
+        let expanded = document(
+            &db,
+            hit,
+            Sections {
+                etymology: true,
+                quotations: true,
+                forms: false,
+            },
+        )
+        .unwrap();
+        assert!(expanded.body.contains("‹sun(n)béam›"));
+        assert!(expanded.body.contains("Quotation:"));
         assert!(doc.body.contains("\nDerivatives\n"));
         let ray = doc.links.iter().find(|link| link.word == "ray").unwrap();
         assert_eq!(ray.sense, "1a");
