@@ -22,6 +22,14 @@ At 76 columns or wider, selecting a result previews its entry on the right. At s
 | Results or entry | Page Up/Down moves by page. Home/End jumps. `/` starts a fresh query. `q` quits. |
 | Anywhere | Ctrl-C quits. |
 
+## Cross-references
+
+Open `sunbeam` and press Tab to select the numbered reference to `ray`. Tab and Shift-Tab cycle through visible references. Enter opens the selected reference. Esc returns to your previous entry and reading position. The reader keeps up to 32 previous views.
+
+The reader uses the cited part of speech and homograph number to identify a headword. It searches for the word when it cannot identify a unique target. For a resolved entry it scrolls to the cited sense when the label matches. The reference in `sunbeam` specifies `ray` noun 1, sense 1a, although the related phrase appears in 1e.
+
+Try `e` and Shift-Q on `sunbeam` to review etymology and quotations together. The Derivatives heading separates related forms from the final numbered sense.
+
 ## Display controls
 
 Use these keys in the results or entry pane. A highlighted plus sign marks each enabled option. Settings apply to subsequent searches until you quit. The search field treats these keys as text.

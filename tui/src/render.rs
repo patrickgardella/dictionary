@@ -119,39 +119,87 @@ impl Entry {
         let (Some(reference), None) = (refs.next(), refs.next()) else {
             return Ok(None);
         };
-        let word = plain(content(re!(r"(?s)<x(?:\s[^>]*)?>(.*?)</x>"), &reference[1]));
-        if word.is_empty() || word.contains(['?', '*']) {
+        let Some(link) = Link::parse(&reference[1]) else {
             return Ok(None);
-        }
-        let (pos, number) = qualifiers(&reference[1]);
-        let mut candidates = Vec::new();
-        let mut ids = HashSet::new();
-        let hits = match lookup::search(db, &word) {
-            Ok(hits) => hits,
-            Err(error) if error.is::<rusqlite::Error>() => return Err(error),
-            Err(_) => return Ok(None), // The reference might not fold to a search key.
         };
-        for hit in hits {
-            if hit.is_variant || !ids.insert(hit.entry_id) {
-                continue;
-            }
-            let entry = Entry::load(db, hit.entry_id)?;
-            let (p, n) = entry.grammar();
-            if (pos.is_empty() || pos == p) && (number.is_empty() || number == n) {
-                candidates.push(entry);
-            }
+        Ok(resolve(db, &link)?.map(|(_, entry)| entry))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Document {
+    pub body: String,
+    pub links: Vec<Link>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Link {
+    pub label: String,
+    pub word: String,
+    pub grammar: String,
+    pub number: String,
+    pub sense: String,
+}
+
+impl Link {
+    fn parse(markup: &str) -> Option<Self> {
+        let word = plain(content(re!(r"(?s)<x(?:\s[^>]*)?>(.*?)</x>"), markup));
+        if word.is_empty() || word.contains(['?', '*']) {
+            return None;
         }
-        let word = word.to_lowercase();
-        let exact = |e: &Entry| e.headword.to_lowercase() == word;
-        if candidates.iter().any(exact) {
-            candidates.retain(exact);
-        }
-        Ok(if candidates.len() == 1 {
-            candidates.pop()
-        } else {
-            None
+        let (grammar, number) = qualifiers(markup);
+        let sense = re!(r"(?s)<xs(?:\s[^>]*)?>(.*?)</xs>")
+            .captures_iter(markup)
+            .map(|item| plain(&item[1]))
+            .collect();
+        Some(Self {
+            label: plain(markup),
+            word,
+            grammar,
+            number,
+            sense,
         })
     }
+}
+
+pub fn target(db: &Connection, link: &Link) -> Result<Option<Hit>> {
+    Ok(resolve(db, link)?.map(|(hit, _)| hit))
+}
+
+fn resolve(db: &Connection, link: &Link) -> Result<Option<(Hit, Entry)>> {
+    let Link {
+        word,
+        grammar: pos,
+        number,
+        ..
+    } = link;
+    let mut candidates = Vec::new();
+    let mut ids = HashSet::new();
+    let hits = match lookup::search(db, word) {
+        Ok(hits) => hits,
+        Err(error) if error.is::<rusqlite::Error>() => return Err(error),
+        Err(_) => return Ok(None), // The reference might not fold to a search key.
+    };
+    for hit in hits {
+        if hit.is_variant || !ids.insert(hit.entry_id) {
+            continue;
+        }
+        let entry = Entry::load(db, hit.entry_id)?;
+        let (p, n) = entry.grammar();
+        if (pos.is_empty() || *pos == p) && (number.is_empty() || *number == n) {
+            candidates.push((hit, entry));
+        }
+    }
+    let word = word.to_lowercase();
+    let exact = |(_, e): &(Hit, Entry)| e.headword.to_lowercase() == word;
+    if candidates.iter().any(exact) {
+        candidates.retain(exact);
+    }
+    Ok(if candidates.len() == 1 {
+        candidates.pop()
+    } else {
+        None
+    })
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -242,17 +290,38 @@ fn definitions(
     passage: Option<&Passage>,
     enabled: Sections,
     lines: &mut Vec<String>,
+    links: Option<&mut Vec<Link>>,
 ) -> Result<()> {
     let body = section_body(db, entry, passage, enabled)?;
+    // Number references after section filtering and passage selection. Inserting
+    // markup earlier would invalidate the CD byte offsets used to resolve them.
+    let interactive = links.is_some();
+    let body = if let Some(links) = links {
+        re!(r"(?s)<xr(?:\s[^>]*)?>(.*?)</xr>").replace_all(
+            &body,
+            |reference: &regex::Captures<'_>| {
+                if let Some(link) = Link::parse(&reference[1]) {
+                    links.push(link);
+                    format!("{} [{}]", &reference[0], links.len())
+                } else {
+                    reference[0].to_owned()
+                }
+            },
+        )
+    } else {
+        body.as_str().into()
+    };
     let body = re!(r"^(<(?:e|ve)(?:\s[^>]*)?>)\s*\.(\s|<|$)").replace(&body, "$1$2");
     let mut scope: Vec<(&str, &str)> = Vec::new();
     let mut previous = 0;
     let variant = re!(r"^<ve(?:\s|>)").is_match(&body);
     let items = re!(
-        r"(?s)<(?P<closing>/?)(?P<sense>s\d[a-z]*)(?:\s[^>]*)?>|<vfl(?:\s[^>]*)?>(?P<forms>.*?)</vfl>|<etym(?:\s[^>]*)?>(?P<etym>.*?)</etym>|<qp(?:\s[^>]*)?>(?P<group>.*?)</qp>|<q(?:\s[^>]*)?>(?P<quote>.*?)</q>"
+        r"(?s)(?P<derivatives><db(?:\s[^>]*)?>)|<(?P<closing>/?)(?P<sense>s\d[a-z]*)(?:\s[^>]*)?>|<vfl(?:\s[^>]*)?>(?P<forms>.*?)</vfl>|<etym(?:\s[^>]*)?>(?P<etym>.*?)</etym>|<qp(?:\s[^>]*)?>(?P<group>.*?)</qp>|<q(?:\s[^>]*)?>(?P<quote>.*?)</q>"
     );
     for tag in items.captures_iter(&body) {
-        if variant && tag.name("sense").is_some() {
+        if (!interactive && tag.name("derivatives").is_some())
+            || (variant && tag.name("sense").is_some())
+        {
             continue;
         }
         let item = tag.get(0).unwrap();
@@ -278,6 +347,10 @@ fn definitions(
             lines.push(line);
         }
         previous = item.end();
+        if tag.name("derivatives").is_some() {
+            lines.push("Derivatives".into());
+            continue;
+        }
         if let Some(forms) = tag.name("forms") {
             let text = plain(forms.as_str());
             if text.starts_with("Form:") || text.starts_with("Forms:") {
@@ -458,6 +531,21 @@ pub fn render(db: &Connection, hit: &Hit) -> Result<String> {
 }
 
 pub fn render_with(db: &Connection, hit: &Hit, sections: Sections) -> Result<String> {
+    render_body(db, hit, sections, None)
+}
+
+pub fn document(db: &Connection, hit: &Hit, sections: Sections) -> Result<Document> {
+    let mut links = Vec::new();
+    let body = render_body(db, hit, sections, Some(&mut links))?;
+    Ok(Document { body, links })
+}
+
+fn render_body(
+    db: &Connection,
+    hit: &Hit,
+    sections: Sections,
+    mut links: Option<&mut Vec<Link>>,
+) -> Result<String> {
     let mut entry = Entry::load(db, hit.entry_id)?;
     let mut lines = Vec::new();
     let spelling = visible(&entry.markup, &hit.spelling);
@@ -469,7 +557,7 @@ pub fn render_with(db: &Connection, hit: &Hit, sections: Sections) -> Result<Str
             [hit.entry_id, hit.locator], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
         if let Some(p) = bounds.and_then(|(a, b)| passage_at(&entry.markup, a, b)) {
             pronunciations(db, &entry, Some(&p), &mut lines)?;
-            definitions(db, &entry, Some(&p), sections, &mut lines)?;
+            definitions(db, &entry, Some(&p), sections, &mut lines, links)?;
         } else {
             lines.push(format!(
                 "Passage unavailable at CD locator 0x{:08x}.",
@@ -490,7 +578,7 @@ pub fn render_with(db: &Connection, hit: &Hit, sections: Sections) -> Result<Str
         let mut seen = HashSet::from([entry.id]);
         loop {
             pronunciations(db, &entry, None, &mut lines)?;
-            definitions(db, &entry, None, sections, &mut lines)?;
+            definitions(db, &entry, None, sections, &mut lines, links.as_deref_mut())?;
             let Some(next) = entry.reference(db)? else {
                 break;
             };
@@ -532,6 +620,58 @@ mod tests {
     }
 
     #[test]
+    fn links_follow_visible_sections_and_resolve_only_unique_targets() {
+        let db = fixture();
+        db.execute_batch("
+            INSERT INTO entries VALUES
+            (1,'moonbell','<e><etym>From <xr><x>bell</x></xr>.</etym><s4 num=3>See <xr><x>bell</x> <ps>n.<hm>2</hm></ps> <xs>1</xs> <xs>a</xs></xr>.</s4><qp><q><xr><x>bell</x></xr></q></qp><db>Hence <sub>bellish.</sub></db></e>'),
+            (2,'bell','<e><hg><ps>n.<hm>1</hm></ps></hg>First.</e>'),
+            (3,'bell','<e><hg><ps>n.<hm>2</hm></ps></hg>Second.</e>');
+            INSERT INTO headwords VALUES (0,'MOONBELL','moonbell',0,1,1),
+                (1,'BELL','bell',0,2,2),(2,'BELL','bell',0,3,3);
+        ").unwrap();
+        let hit = &lookup::search(&db, "moonbell").unwrap()[0];
+        let brief = document(&db, hit, Sections::default()).unwrap();
+        assert_eq!(
+            brief.body,
+            "moonbell\n3. See bell n.2 1 a [1].\nDerivatives\nHence bellish."
+        );
+        assert_eq!(brief.links.len(), 1);
+        assert_eq!(brief.links[0].sense, "1a");
+        assert_eq!(target(&db, &brief.links[0]).unwrap().unwrap().entry_id, 3);
+        let full = document(
+            &db,
+            hit,
+            Sections {
+                forms: false,
+                etymology: true,
+                quotations: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(full.links.len(), 3);
+        assert!(full.body.contains("bell n.2 1 a [2]"));
+        assert!(target(&db, &full.links[0]).unwrap().is_none());
+        assert!(!show(&db, "moonbell").contains("Derivatives"));
+    }
+
+    #[test]
+    #[ignore = "requires local SQLite build"]
+    fn sunbeam_reference() {
+        let db = Connection::open_with_flags(
+            "../build/sqlite/oed.db",
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let hit = &lookup::search(&db, "sunbeam").unwrap()[0];
+        let doc = document(&db, hit, Sections::default()).unwrap();
+        assert!(doc.body.contains("\nDerivatives\n"));
+        let ray = doc.links.iter().find(|link| link.word == "ray").unwrap();
+        assert_eq!(ray.sense, "1a");
+        assert_eq!(target(&db, ray).unwrap().unwrap().entry_id, 38383593);
+    }
+
+    #[test]
     fn subletters_stay_with_their_number_across_siblings() {
         let entry = Entry {
             id: 1,
@@ -539,7 +679,15 @@ mod tests {
             markup: "<e><s3 num=I><s4 num=12><s5 num=a>First.</s5><s5 num=b>Second.</s5><s5 num=c><s6 num=ii>Third.</s6></s5></s4><s4 num=13>Next.</s4></s3></e>".into(),
         };
         let mut lines = Vec::new();
-        definitions(&fixture(), &entry, None, Sections::default(), &mut lines).unwrap();
+        definitions(
+            &fixture(),
+            &entry,
+            None,
+            Sections::default(),
+            &mut lines,
+            None,
+        )
+        .unwrap();
         assert_eq!(
             lines,
             [

@@ -76,6 +76,8 @@ impl Search {
 
 fn run(path: PathBuf, db: Connection, terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
     let mut app = App::default();
+    let mut history = Vec::new();
+    let references = open(&path)?;
     let mut search: Option<Search> = None;
     let (requests, work) = mpsc::channel::<(Hit, render::Sections)>();
     let (results, rendered) = mpsc::channel();
@@ -86,8 +88,10 @@ fn run(path: PathBuf, db: Connection, terminal: &mut ratatui::DefaultTerminal) -
                 request = newer;
             }
             let (hit, sections) = request;
-            let body = render::render_with(&db, &hit, sections)
-                .unwrap_or_else(|e| format!("Cannot display this entry: {e:#}"));
+            let body = render::document(&db, &hit, sections).unwrap_or_else(|e| render::Document {
+                body: format!("Cannot display this entry: {e:#}"),
+                links: vec![],
+            });
             if results.send(((hit.row, sections), body)).is_err() {
                 break;
             }
@@ -126,7 +130,7 @@ fn run(path: PathBuf, db: Connection, terminal: &mut ratatui::DefaultTerminal) -
         }
         for (row, body) in rendered.try_iter() {
             if Some(row) == requested {
-                app.set_body(body);
+                app.set_document(body);
                 dirty = true;
             }
         }
@@ -141,7 +145,41 @@ fn run(path: PathBuf, db: Connection, terminal: &mut ratatui::DefaultTerminal) -
         match event::read()? {
             Event::Key(key) if key.kind != KeyEventKind::Release => match app.key(key) {
                 ui::Action::Quit => break,
+                ui::Action::Follow(i) => {
+                    let link = &app.links[i];
+                    match render::target(&references, link) {
+                        Ok(hit) => {
+                            let next = app.destination(link, hit);
+                            if next.hits.is_empty() {
+                                search = Some(Search::start(
+                                    path.clone(),
+                                    next.query.clone(),
+                                    next.original,
+                                ));
+                            }
+                            if history.len() == 32 {
+                                history.remove(0);
+                            }
+                            history.push(std::mem::replace(&mut app, next));
+                            requested = None;
+                        }
+                        Err(e) => app.notice = format!("Cannot open reference: {e}"),
+                    }
+                }
+                ui::Action::Back => {
+                    if let Some(previous) = history.pop() {
+                        search = None;
+                        app = previous;
+                        app.clear_link();
+                        requested = app.hits.get(app.selected).map(|h| (h.row, app.sections));
+                    }
+                }
                 ui::Action::Search => {
+                    if !app.restoring() {
+                        history.clear();
+                        app.linked = false;
+                        app.sense = None;
+                    }
                     search = Some(Search::start(path.clone(), app.query.clone(), app.original));
                     if !app.restoring() {
                         requested = None;

@@ -1,5 +1,8 @@
 use crossterm::event::{KeyCode::*, KeyEvent, KeyModifiers};
-use oed_tui::lookup::Hit;
+use oed_tui::{
+    lookup::Hit,
+    render::{Document, Link},
+};
 use ratatui::{
     prelude::*,
     widgets::{Block, Paragraph},
@@ -20,6 +23,8 @@ pub enum Action {
     None,
     Search,
     Quit,
+    Follow(usize),
+    Back,
 }
 
 #[derive(Default)]
@@ -36,6 +41,11 @@ pub struct App {
     busy: bool,
     message: String,
     body: String,
+    pub links: Vec<Link>,
+    active: Option<usize>,
+    pub linked: bool,
+    pub sense: Option<String>,
+    pub notice: String,
     lines: Vec<String>,
     width: usize,
     height: usize,
@@ -78,13 +88,19 @@ fn entry_lines(body: &str, width: usize) -> Vec<String> {
         .collect();
     let mut previous_section = true;
     let mut indent = String::new();
+    let mut last_number = None;
     for line in source {
+        let number = line.trim_start_matches(|c: char| c.is_ascii_digit());
+        let digits = &line[..line.len() - number.len()];
+        let new_group = !digits.is_empty()
+            && LABEL.is_match(line)
+            && last_number.replace(digits).is_some_and(|old| old != digits);
         let section = line.starts_with("Forms: ")
             || line.starts_with("Form: ")
             || line.starts_with("Etymology: ")
             || line.starts_with("See ");
         let quote = line.starts_with("  Quotation: ");
-        if previous_section || section {
+        if previous_section || section || new_group || line == "Derivatives" {
             lines.push(String::new());
         }
         previous_section = section;
@@ -154,7 +170,39 @@ impl App {
         }
     }
 
+    pub fn clear_link(&mut self) {
+        self.active = None;
+    }
+
+    pub fn set_document(&mut self, doc: Document) {
+        self.set_body(doc.body);
+        self.links = doc.links;
+    }
+
+    pub fn destination(&self, link: &Link, hit: Option<Hit>) -> Self {
+        let mut next = Self {
+            input: link.word.clone(),
+            query: link.word.clone(),
+            cursor: link.word.len(),
+            sections: self.sections,
+            original: self.original,
+            linked: true,
+            focus: Focus::Results,
+            ..Self::default()
+        };
+        if let Some(hit) = hit {
+            next.hits.push(hit);
+            next.focus = Focus::Entry;
+            next.sense = Some(link.sense.clone());
+        } else {
+            next.busy = true;
+        }
+        next
+    }
+
     pub fn set_body(&mut self, body: String) {
+        self.links.clear();
+        self.active = None;
         self.body = safe(&body);
         self.width = 0;
         self.scroll = 0;
@@ -205,13 +253,41 @@ impl App {
         if key.code == Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return Action::Quit;
         }
+        self.notice.clear();
+        if self.linked && key.code == Esc {
+            return Action::Back;
+        }
         if self.focus == Focus::Search {
             return self.edit(key);
+        }
+        if !matches!(key.code, Tab | BackTab | Enter | Esc) {
+            self.active = None;
         }
         let last = self.hits.len().saturating_sub(1);
         let page = self.height.saturating_sub(1).max(1);
         let reading = self.focus == Focus::Entry;
         match key.code {
+            Tab | BackTab if reading && !self.links.is_empty() => {
+                let n = self.links.len();
+                let next = if key.code == BackTab {
+                    (self.active.unwrap_or(0) + n - 1) % n
+                } else {
+                    self.active.map_or(0, |i| (i + 1) % n)
+                };
+                self.active = Some(next);
+                let marker = format!("[{}]", next + 1);
+                if let Some(i) = self.lines.iter().position(|s| s.contains(&marker)) {
+                    self.scroll = i.saturating_sub(self.height / 2);
+                }
+            }
+            Enter if reading && self.active.is_some() => {
+                if self.busy {
+                    self.notice = "Waiting for results…".into();
+                } else if let Some(i) = self.active {
+                    return Action::Follow(i);
+                }
+            }
+            Esc if self.active.is_some() => self.active = None,
             Char('f') => self.sections.forms ^= true,
             Char('e') => self.sections.etymology ^= true,
             Char('Q') => self.sections.quotations ^= true,
@@ -380,7 +456,22 @@ impl App {
                 .collect::<Vec<_>>();
             f.render_widget(Line::from(spans), controls);
         }
+        let link_help;
         let help = match self.focus {
+            _ if !self.notice.is_empty() => &self.notice,
+            Focus::Entry if self.active.is_some() => {
+                let i = self.active.unwrap();
+                link_help = format!(
+                    " [{}] {} · Enter follow   Tab next   Esc back",
+                    i + 1,
+                    safe(&self.links[i].label)
+                );
+                &link_help
+            }
+            Focus::Entry if !self.links.is_empty() => {
+                " Tab links   ↑↓ scroll   Esc back   / search   q quit"
+            }
+            Focus::Entry if self.linked => " Esc back   ↑↓ scroll   / search   q quit",
             Focus::Search => " Enter search   Ctrl-U clear   * any length   ? one   Ctrl-C quit",
             Focus::Results => " ↑↓ select   Enter read   / new search   Esc edit   q quit",
             Focus::Entry => " ↑↓ scroll   PgUp/PgDn page   Esc results   / search   q quit",
@@ -409,6 +500,17 @@ impl App {
                 })
                 .count();
         }
+        if !self.body.is_empty()
+            && let Some(sense) = self.sense.take()
+            && !sense.is_empty()
+        {
+            let prefix = format!("{sense}. ");
+            if let Some(i) = self.lines.iter().position(|line| line.starts_with(&prefix)) {
+                self.scroll = i;
+            } else {
+                self.notice = format!(" Sense {} unavailable · showing entry", safe(&sense));
+            }
+        }
         self.scroll = self
             .scroll
             .min(self.lines.len().saturating_sub(self.height));
@@ -424,7 +526,32 @@ impl App {
             .skip(self.scroll)
             .take(self.height)
             .map(|(i, s)| {
-                let line = Line::from(s.as_str());
+                if s == "Derivatives" {
+                    return Line::from(s.as_str()).bold().underlined().cyan();
+                }
+                let mut spans = Vec::new();
+                let mut start = 0;
+                static MARKER: std::sync::LazyLock<regex::Regex> =
+                    std::sync::LazyLock::new(|| regex::Regex::new(r"\[([0-9]+)\]").unwrap());
+                for cap in MARKER.captures_iter(s) {
+                    let Some(id) = cap[1]
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|id| (1..=self.links.len()).contains(id))
+                    else {
+                        continue;
+                    };
+                    let m = cap.get(0).unwrap();
+                    spans.push(Span::raw(&s[start..m.start()]));
+                    spans.push(if self.active == Some(id - 1) {
+                        m.as_str().black().on_cyan()
+                    } else {
+                        m.as_str().cyan().underlined()
+                    });
+                    start = m.end();
+                }
+                spans.push(Span::raw(&s[start..]));
+                let line = Line::from(spans);
                 if i == 0 { line.bold().yellow() } else { line }
             })
             .collect();
@@ -459,6 +586,53 @@ mod tests {
         }
     }
     #[test]
+    fn select_reference_and_open_cited_sense() {
+        let mut app = App {
+            focus: Focus::Entry,
+            hits: vec![hit(1)],
+            ..App::default()
+        };
+        let link = Link {
+            label: "bell 1b".into(),
+            word: "bell".into(),
+            grammar: String::new(),
+            number: String::new(),
+            sense: "1b".into(),
+        };
+        app.set_document(Document {
+            body: "moonbell\n1a. One [1].\n1b. Two [2].\n2. Three.\nDerivatives\nHence more."
+                .into(),
+            links: vec![link.clone(), link],
+        });
+        draw(&mut app, 44);
+        assert_eq!(
+            &app.lines[2..],
+            [
+                "1a. One [1].",
+                "1b. Two [2].",
+                "",
+                "2. Three.",
+                "",
+                "Derivatives",
+                "Hence more."
+            ]
+        );
+        press(&mut app, BackTab);
+        assert_eq!(app.active, Some(1));
+        press(&mut app, Tab);
+        assert_eq!(press(&mut app, Enter), Action::Follow(0));
+        let mut next = app.destination(&app.links[0], Some(hit(2)));
+        next.set_body(format!(
+            "bell\n1a. First.\n1b. Second.\n{}",
+            "more\n".repeat(18)
+        ));
+        draw(&mut next, 44);
+        assert_eq!(next.lines[next.scroll], "1b. Second.");
+        assert_eq!(press(&mut next, Esc), Action::Back);
+        assert!(app.destination(&app.links[0], None).busy);
+    }
+
+    #[test]
     fn entry_spacing_groups_the_heading_and_keeps_senses_together() {
         let body = "bell\nIPA /bɛl/\n1a. A small bell with a handle.\n1b. A sound.\n2. A shape.\nEtymology: Example.";
         assert_eq!(
@@ -469,6 +643,7 @@ mod tests {
                 "1a. A small bell with",
                 "    a handle.",
                 "1b. A sound.",
+                "",
                 "2. A shape.",
                 "",
                 "Etymology: Example."
