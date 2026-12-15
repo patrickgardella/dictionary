@@ -209,24 +209,31 @@ pub struct Sections {
     pub quotations: bool,
 }
 
-fn quotation(fragment: &str, lines: &mut Vec<String>) {
+fn quotation(fragment: &str, interactive: bool, lines: &mut Vec<String>) {
     let spaced = re!(r">(<(?:qd|a|w|lc|qt)(?:\s|>))").replace_all(fragment, "> $1");
-    let text = plain(&spaced);
+    // Only the source's qt element contains the quoted words. Dates,
+    // titles and locations belong outside the quotation marks.
+    let text = if interactive {
+        let marked = re!(r"(?s)<qt(?:\s[^>]*)?>(.*?)</qt>").replace_all(&spaced, "“$1”");
+        plain(&marked)
+    } else {
+        plain(&spaced)
+    };
     if !text.is_empty() {
         lines.push(format!("  Quotation: {text}"));
     }
 }
 
-fn quotations(content: &str, lines: &mut Vec<String>) {
+fn quotations(content: &str, interactive: bool, lines: &mut Vec<String>) {
     // A group can have citations outside its individual quotation tags.
     let mut previous = 0;
     for quote in re!(r"(?s)<q(?:\s[^>]*)?>(.*?)</q>").captures_iter(content) {
         let item = quote.get(0).unwrap();
-        quotation(&content[previous..item.start()], lines);
-        quotation(&quote[1], lines);
+        quotation(&content[previous..item.start()], interactive, lines);
+        quotation(&quote[1], interactive, lines);
         previous = item.end();
     }
-    quotation(&content[previous..], lines);
+    quotation(&content[previous..], interactive, lines);
 }
 
 // Each section is consumed as a unit so nested quotation text cannot bleed
@@ -375,11 +382,11 @@ fn definitions(
             continue;
         }
         if let Some(group) = tag.name("group") {
-            quotations(group.as_str(), lines);
+            quotations(group.as_str(), interactive, lines);
             continue;
         }
         if let Some(quote) = tag.name("quote") {
-            quotation(quote.as_str(), lines);
+            quotation(quote.as_str(), interactive, lines);
             continue;
         }
         let name = tag.name("sense").unwrap().as_str();
@@ -627,6 +634,23 @@ mod tests {
     }
 
     #[test]
+    fn quotation_marks_exclude_the_citation_and_trailing_notes() {
+        let mut lines = Vec::new();
+        quotations(
+            "<q><qd>1800</qd><w>Journal</w><lc>p. 4</lc><qt>One <il>small</il> bell.</qt> (note)</q><q>Reference only.</q>",
+            true,
+            &mut lines,
+        );
+        assert_eq!(
+            lines,
+            [
+                "  Quotation: 1800 Journal p. 4 “One small bell.” (note)",
+                "  Quotation: Reference only."
+            ]
+        );
+    }
+
+    #[test]
     fn links_follow_visible_sections_and_resolve_only_unique_targets() {
         let db = fixture();
         db.execute_batch("
@@ -683,7 +707,7 @@ mod tests {
         )
         .unwrap();
         assert!(expanded.body.contains("‹sun(n)béam›"));
-        assert!(expanded.body.contains("Quotation:"));
+        assert!(expanded.body.contains("(Laud MS.) “Her "));
         assert!(doc.body.contains("\nDerivatives\n"));
         let ray = doc.links.iter().find(|link| link.word == "ray").unwrap();
         assert_eq!(ray.sense, "1a");
