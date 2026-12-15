@@ -259,11 +259,20 @@ fn definitions(
         let text = plain(&body[previous..item.start()]);
         if !text.is_empty() && text != "." {
             let mut line = String::new();
-            for (_, label) in &scope {
-                if !label.is_empty() {
-                    line.push_str(label);
+            let mut after_number = false;
+            for &(_, label) in &scope {
+                if label.is_empty() {
+                    continue;
+                }
+                let subletter = label.len() == 1 && label.as_bytes()[0].is_ascii_lowercase();
+                if !line.is_empty() && !(after_number && subletter) {
                     line.push_str(". ");
                 }
+                line.push_str(label);
+                after_number = label.bytes().all(|b| b.is_ascii_digit());
+            }
+            if !line.is_empty() {
+                line.push_str(". ");
             }
             line.push_str(&text);
             lines.push(line);
@@ -523,6 +532,26 @@ mod tests {
     }
 
     #[test]
+    fn subletters_stay_with_their_number_across_siblings() {
+        let entry = Entry {
+            id: 1,
+            headword: "moonbell".into(),
+            markup: "<e><s3 num=I><s4 num=12><s5 num=a>First.</s5><s5 num=b>Second.</s5><s5 num=c><s6 num=ii>Third.</s6></s5></s4><s4 num=13>Next.</s4></s3></e>".into(),
+        };
+        let mut lines = Vec::new();
+        definitions(&fixture(), &entry, None, Sections::default(), &mut lines).unwrap();
+        assert_eq!(
+            lines,
+            [
+                "I. 12a. First.",
+                "I. 12b. Second.",
+                "I. 12c. ii. Third.",
+                "I. 13. Next."
+            ]
+        );
+    }
+
+    #[test]
     fn heading_and_senses_preserve_usage_and_literal_apostrophes() {
         let db = fixture();
         let markup = "<e st=obs><hg><hw>&sm.moonbell</hw><pr><ph>a</ph><la>rare</la><ph>i</ph></pr></hg>. \
@@ -542,7 +571,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             show(&db, "moonbell"),
-            "† moonbell\nIPA /a/\nIPA /i/ (rare, n.)\n1. a. It's [31mone &mystery.\n2. Second."
+            "† moonbell\nIPA /a/\nIPA /i/ (rare, n.)\n1a. It's [31mone &mystery.\n2. Second."
         );
         assert_eq!(visible("<hw>'tis</hw>", "'tis"), "'tis");
     }

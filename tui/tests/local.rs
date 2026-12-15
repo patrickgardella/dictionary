@@ -48,7 +48,10 @@ fn compare_cli() -> anyhow::Result<()> {
                     "-B",
                     "-c",
                     r#"
-import sys, sqlite3, lookup
+import sys, sqlite3, lookup, re
+# The terminal joins numeric sense labels to their lowercase subletters.
+def compact(line):
+    return re.sub(r'^((?:\S+\. )*?\d+)\. ([a-z])\. ', r'\1\2. ', line)
 db = sqlite3.connect('file:../build/sqlite/oed.db?mode=ro', uri=True)
 original=sys.argv[2]=='original'
 sections=lookup.DisplaySections(original,original,original)
@@ -56,7 +59,7 @@ for i, hit in enumerate(lookup.lookup(db,sys.argv[1],word_list_order=original)):
     print(hit.row)
     if i < 8 or hit.row in (288973,473251):
         lines=list(lookup.render_match(db,hit,1,sections=sections))
-        print('\n'.join(s[3:] for s in lines),end='')
+        print('\n'.join(compact(s[3:]) for s in lines),end='')
     print(end='\0')
 "#,
                     query,

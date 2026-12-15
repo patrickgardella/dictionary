@@ -33,6 +33,8 @@ Use these keys in the results or entry pane. A highlighted plus sign marks each 
 | `Q` (Shift-Q) | Quotations alongside their senses. Lowercase `q` quits. |
 | `o` | Original Word List order. Press again to restore ranked order. |
 
+Sub-entries use compact labels such as `1a.`, `1b.`, and `1c.` so each line identifies its parent sense. The testing CLI retains `1. a.` style labels.
+
 The reader starts with the CLI's default ranking and sections. Changing order keeps the same row selected. Changing content returns to the top of the entry. Each row opens independently, including rows sharing an entry. The list uses stored spellings, which can include legacy stress marks. The reader resolves these from the selected entry. Two interior rows lack passage anchors and show an unavailable message.
 
 ## Verification
