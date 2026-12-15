@@ -304,29 +304,41 @@ impl App {
         if self.linked && key.code == Esc {
             return Action::Back;
         }
-        if self.focus == Focus::Search {
+        let tab = matches!(key.code, Tab | BackTab);
+        if self.focus == Focus::Search && !tab {
             return self.edit(key);
         }
-        if !matches!(key.code, Tab | BackTab | Enter | Esc) {
-            self.active = None;
-        }
+        let reading = self.focus == Focus::Entry;
         let last = self.hits.len().saturating_sub(1);
         let page = self.height.saturating_sub(1).max(1);
-        let reading = self.focus == Focus::Entry;
-        match key.code {
-            Tab | BackTab if reading && !self.links.is_empty() => {
-                let n = self.links.len();
-                let next = if key.code == BackTab {
-                    (self.active.unwrap_or(0) + n - 1) % n
+        let n = self.links.len();
+        if tab || matches!(key.code, Char('[' | ']' | '1'..='9')) {
+            if n == 0 {
+                self.notice = if self.busy || (!self.hits.is_empty() && self.body.is_empty()) {
+                    " Loading references…"
                 } else {
-                    self.active.map_or(0, |i| (i + 1) % n)
-                };
-                self.active = Some(next);
-                let marker = format!("[{}]", next + 1);
-                if let Some(i) = self.lines.iter().position(|s| s.contains(&marker)) {
-                    self.scroll = i.saturating_sub(self.height / 2);
+                    " No links in this view"
                 }
+                .into();
+                return Action::None;
             }
+            let next = match key.code {
+                Char(c @ '1'..='9') => (c as usize) - ('1' as usize),
+                BackTab | Char('[') => (self.active.unwrap_or(0) + n - 1) % n,
+                _ => self.active.map_or(0, |i| (i + 1) % n),
+            };
+            if next >= n {
+                self.notice = format!(" No link [{}] in this view", next + 1);
+                return Action::None;
+            }
+            self.focus = Focus::Entry;
+            self.active = Some(next);
+            return Action::None;
+        }
+        if !matches!(key.code, Enter | Esc) {
+            self.active = None;
+        }
+        match key.code {
             Enter if reading && self.active.is_some() => {
                 if self.busy {
                     self.notice = "Waiting for results…".into();
@@ -359,7 +371,7 @@ impl App {
             }
             Esc if reading => self.focus = Focus::Results,
             Esc => self.focus = Focus::Search,
-            Enter | Tab | Right if !self.hits.is_empty() => {
+            Enter | Right if !self.hits.is_empty() => {
                 self.focus = if reading {
                     Focus::Results
                 } else {
@@ -515,14 +527,14 @@ impl App {
             Focus::Entry if self.active.is_some() => {
                 let i = self.active.unwrap();
                 link_help = format!(
-                    " [{}] {} · Enter follow   Tab next   Esc back",
+                    " [{}] Enter follow · {}   Tab next   Esc back",
                     i + 1,
                     safe(&self.links[i].label)
                 );
                 &link_help
             }
-            Focus::Entry if !self.links.is_empty() => {
-                " Tab links   ↑↓ scroll   Esc back   / search   q quit"
+            Focus::Entry | Focus::Results if !self.links.is_empty() => {
+                " Tab or ] links   1–9 select   ↑↓ move   Esc back   / search   q quit"
             }
             Focus::Entry if self.linked => " Esc back   ↑↓ scroll   / search   q quit",
             Focus::Search => " Enter search   Ctrl-U clear   * any length   ? one   Ctrl-C quit",
@@ -563,6 +575,13 @@ impl App {
                 self.scroll = i;
             } else {
                 self.notice = format!(" Sense {} unavailable · showing entry", safe(&sense));
+            }
+        }
+        // The entry may have just become visible in a single-pane terminal.
+        if let Some(index) = self.active {
+            let marker = format!("[{}]", index + 1);
+            if let Some(i) = self.lines.iter().position(|s| s.contains(&marker)) {
+                self.scroll = i.saturating_sub(self.height / 2);
             }
         }
         self.scroll = self
@@ -788,6 +807,20 @@ mod tests {
                 "Hence more."
             ]
         );
+        app.focus = Focus::Results;
+        press(&mut app, Tab);
+        assert!(draw(&mut app, 44).contains("[1] Enter follow"));
+        assert_eq!(press(&mut app, Enter), Action::Follow(0));
+        press(&mut app, Char('2'));
+        assert_eq!(press(&mut app, Enter), Action::Follow(1));
+        press(&mut app, Char(']'));
+        assert_eq!(app.active, Some(0));
+        app.focus = Focus::Search;
+        press(&mut app, Char('1'));
+        assert_eq!(app.input, "1");
+        press(&mut app, Tab);
+        assert!(app.focus == Focus::Entry);
+        app.clear_link();
         press(&mut app, BackTab);
         assert_eq!(app.active, Some(1));
         press(&mut app, Tab);

@@ -24,7 +24,7 @@ At 76 columns or wider, selecting a result previews its entry on the right. At s
 
 ## Cross-references
 
-Open `sunbeam` and press Tab until the numbered reference to `ray` is selected. Tab and Shift-Tab cycle through visible references. Enter opens the selected reference. Esc returns to your previous entry and reading position. The reader keeps up to 32 previous views.
+Open `sunbeam` and press Tab until the numbered reference to `ray` is selected. Tab selects a reference directly from the results or entry pane. Shift-Tab cycles backward. If your terminal intercepts Tab, use `]` and `[` instead. You can also press `1` through `9` to select a numbered reference outside the search field. Enter opens the selected reference. Esc returns to your previous entry and reading position. The reader keeps up to 32 previous views.
 
 The reader uses the cited part of speech and homograph number to identify a headword. It searches for the word when it cannot identify a unique target. For a resolved entry it scrolls to the cited sense when the label matches. The reference in `sunbeam` specifies `ray` noun 1, sense 1a, although the related phrase appears in 1e.
 
