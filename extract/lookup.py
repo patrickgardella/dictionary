@@ -12,7 +12,9 @@ from typing import NamedTuple
 from unicodedata import normalize
 
 from build_db import BUILD_DIR, HEADWORD_ENTITIES, fold_search_key
-from pronunciations import PHONETIC, contexts, to_ipa
+from pronunciations import (
+    PHONETIC, contexts, headword_pronunciation_usage, pronunciation_usage, to_ipa,
+)
 
 DEFAULT_DATABASE = BUILD_DIR / "sqlite" / "oed.db"
 ENTITY = re.compile(r"&([^&<>.\s]+)\.")
@@ -26,11 +28,24 @@ NON_DEFINITION = re.compile(
 HEADER_PERIOD = re.compile(r"\A(<(?:e|ve)(?:\s[^>]*)?>)\s*\.(?=\s|<|$)")
 SENSE = re.compile(r"<(/?)(s\d[a-z]*)(?:\s([^>]*))?>")
 SENSE_NUMBER = re.compile(r"(?:^|\s)num=([^\s>]+)")
+SECTION = r"<(?P<section>vfl|etym|qp|q)(?:\s[^>]*)?>(?P<content>.*?)</(?P=section)>"
+SECTION_BLOCK = re.compile(SECTION, re.DOTALL)
+BODY_ITEM = re.compile(SECTION + "|" + SENSE.pattern, re.DOTALL)
+QUOTATION = re.compile(r"<q(?:\s[^>]*)?>(.*?)</q>", re.DOTALL)
+QUOTATION_BOUNDARY = re.compile(r"(?<=>)(?=<(?:qd|a|w|lc|qt)(?:\s|>))")
+INLINE_PHONETIC = re.compile(PHONETIC.pattern.decode("ascii"))
 VARIANT_ENTRY = re.compile(r"<ve(?:\s[^>]*)?>")
+OBSOLETE_ENTRY = re.compile(r"\A<(?:e|ve)\s(?:[^>]*\s)?st=obs(?=\s|>)")
 BOLD_OPEN = re.compile(r"<bl(?:\s[^>]*)?>")
 SUBENTRY = re.compile(r"<(/?)sub(?:\s[^>]*)?>")
 PASSAGE_BREAK = re.compile(r"</?(?:bl|sub|s[0-7][a-z]*|sg|sn|db|cb|q|qp|e|ve)(?:\s[^>]*)?>")
-TEXT_ENTITIES = HEADWORD_ENTITIES | {"and": "and", "or": "or", "cq": "’", "es": " "}
+TEXT_ENTITIES = HEADWORD_ENTITIES | {
+    "abreve": "ă", "and": "and", "cq": "’", "es": " ", "ohook": "ǫ", "or": "or",
+}
+WORD_LIST_QUALIFIERS = (
+    "", "phr", "n", "vbln", "pron", "a", "ppla", "v", "pple", "adv",
+    "prep", "conj", "particle", "int", "cform", "stem", "prefix", "suffix",
+)
 
 
 class Entry(NamedTuple):
@@ -45,6 +60,7 @@ class Match(NamedTuple):
     entry: Entry
     locator: int
     is_variant: bool
+    qualifier: bytes | None = None
 
 
 class Reference(NamedTuple):
@@ -58,6 +74,12 @@ class Passage(NamedTuple):
     label_offset: int
 
 
+class DisplaySections(NamedTuple):
+    forms: bool = False
+    etymology: bool = False
+    quotations: bool = False
+
+
 def lookup(db, query):
     """Yield entry-start matches first, then matches inside other entries."""
     display = normalize("NFC", query.strip())
@@ -66,17 +88,23 @@ def lookup(db, query):
     if not key:
         raise ValueError("Enter a headword or wildcard pattern")
     operator = "GLOB" if wildcards else "="
-    for row, spelling, entry_id, locator, is_variant in db.execute(f"""
-        SELECT row, display, entry_id, locator, is_variant FROM headwords
-        WHERE key {operator} ?
-        ORDER BY is_variant, (display = ?) DESC, row
+    has_labels = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'word_list_labels'"
+    ).fetchone()
+    label_field = "labels.qualifier" if has_labels else "NULL"
+    label_join = "LEFT JOIN word_list_labels AS labels USING (row)" if has_labels else ""
+    for row, spelling, entry_id, locator, is_variant, qualifier in db.execute(f"""
+        SELECT h.row, h.display, h.entry_id, h.locator, h.is_variant, {label_field}
+        FROM headwords AS h {label_join}
+        WHERE h.key {operator} ?
+        ORDER BY h.is_variant, (h.display = ?) DESC, h.row
     """, (key, display)):
         entry = db.execute(
             "SELECT entry_id, headword, markup FROM entries WHERE entry_id = ?", (entry_id,)
         ).fetchone()
         if entry is None:
             raise ValueError(f"Word List row {row} refers to a missing entry")
-        yield Match(row, spelling, Entry(*entry), locator, bool(is_variant))
+        yield Match(row, spelling, Entry(*entry), locator, bool(is_variant), qualifier)
 
 
 def element(markup, name):
@@ -117,6 +145,19 @@ def entry_title(entry, headword):
     return f"{headword}, {qualifier}" if qualifier else headword
 
 
+def word_list_label(spelling, qualifier):
+    """Expand the two row bytes as the original Word List does at 1010:83ce."""
+    code, homograph = qualifier
+    code &= 0xFE
+    marked = code > 0x53
+    if marked:
+        code -= 0x24
+    grammar = WORD_LIST_QUALIFIERS[(code - 0x30) // 2] if 0x30 < code <= 0x52 else ""
+    number = str(homograph - ord("a")) if homograph != ord("a") else ""
+    label = " ".join(part for part in (spelling, grammar, number) if part)
+    return "»" + label if marked else label
+
+
 def cross_reference(entry):
     if not VARIANT_ENTRY.match(entry.markup):
         return None
@@ -155,25 +196,43 @@ def resolve_reference(db, reference):
     return candidates[0] if len(candidates) == 1 else None
 
 
-def definition_lines(entry):
-    # Sense nodes carry definition text directly. Quotations and etymology
-    # have their own blocks, which can be omitted before reading the senses.
-    body = NON_DEFINITION.sub(" ", entry.markup)
-    body = HEADER_PERIOD.sub(r"\1", body)
-    if VARIANT_ENTRY.match(body):
-        note = plain_text(body)
-        if note and note != ".":
-            yield note
+def section_lines(section, content):
+    if section in ("qp", "q"):
+        # A quotation group can also contain a citation or reference without a q tag.
+        for fragment in QUOTATION.split(content) if section == "qp" else (content,):
+            quote = plain_text(QUOTATION_BOUNDARY.sub(" ", fragment))
+            if quote:
+                yield f"  Quotation: {quote}"
         return
+
+    content = INLINE_PHONETIC.sub(lambda form: f"/{to_ipa(form[1])[0]}/", content)
+    display = plain_text(content)
+    if display:
+        if section == "etym":
+            yield f"Etymology: {display}"
+        else:
+            yield display if display.startswith(("Form:", "Forms:")) else f"Forms: {display}"
+
+
+def definition_lines(entry, sections=DisplaySections()):
+    enabled = {"vfl": sections.forms, "etym": sections.etymology,
+               "qp": sections.quotations, "q": sections.quotations}
+    body = NON_DEFINITION.sub(lambda match: match[0] if enabled.get(match[1]) else " ", entry.markup)
+    body = HEADER_PERIOD.sub(r"\1", body)
 
     scope = []
     previous = 0
-    for tag in SENSE.finditer(body):
-        text = plain_text(body[previous:tag.start()])
+    items = SECTION_BLOCK if VARIANT_ENTRY.match(body) else BODY_ITEM
+    for item in items.finditer(body):
+        text = plain_text(body[previous:item.start()])
         if text and text != ".":
             labels = " ".join(label + "." for _, label in scope if label)
             yield f"{labels} {text}" if labels else text
-        closing_tag, name, attributes = tag.groups()
+        previous = item.end()
+        if item["section"]:
+            yield from section_lines(item["section"], item["content"])
+            continue
+        _, _, closing_tag, name, attributes = item.groups()
         if closing_tag:
             for index in range(len(scope) - 1, -1, -1):
                 if scope[index][0] == name:
@@ -182,7 +241,6 @@ def definition_lines(entry):
         else:
             match = SENSE_NUMBER.search(attributes or "")
             scope.append((name, match[1].strip("'\"") if match else ""))
-        previous = tag.end()
     trailing = plain_text(body[previous:])
     if trailing and trailing != ".":
         yield trailing
@@ -228,13 +286,19 @@ def targeted_pronunciations(passage):
     target = element(passage.markup[passage.label_offset:], "bl").encode("ascii")
     next_label = BOLD_OPEN.search(passage.markup, passage.label_offset + 1)
     stop = next_label.start() if next_label else len(markup)
+    usages = dict(pronunciation_usage(markup))
     for pronunciation in PHONETIC.finditer(markup, passage.label_offset, stop):
         if labels.get(pronunciation.start()) == target:
             ipa, _, _ = to_ipa(pronunciation[1].decode("ascii"))
-            yield ipa
+            yield ipa, usages.get(pronunciation.start(), b"")
 
 
-def render_interior(db, match, heading):
+def ipa_line(ipa, usage, context=None):
+    annotations = ", ".join(label for label in (plain_text(usage.decode("ascii")), context) if label)
+    return f"   IPA /{ipa}/" + (f" ({annotations})" if annotations else "")
+
+
+def render_interior(db, match, heading, sections):
     bounds = None
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entry_locators'").fetchone():
         bounds = db.execute("""
@@ -246,30 +310,44 @@ def render_interior(db, match, heading):
     if passage is None:
         yield f"   Passage unavailable at CD locator 0x{match.locator:08x}."
         return
-    for ipa in targeted_pronunciations(passage):
-        yield f"   IPA /{ipa}/"
-    for line in definition_lines(Entry(match.entry.entry_id, match.spelling, passage.markup)):
+    for ipa, usage in targeted_pronunciations(passage):
+        yield ipa_line(ipa, usage)
+    for line in definition_lines(Entry(match.entry.entry_id, match.spelling, passage.markup), sections):
         yield f"   {line}"
 
 
-def render_match(db, match, number):
+def render_match(db, match, number, rendered_entries=None, *, sections=DisplaySections()):
     entry = match.entry
     headword = visible_spelling(entry, entry.headword)
     spelling = visible_spelling(entry, match.spelling)
     title = entry_title(entry, headword)
+    label = word_list_label(spelling, match.qualifier) if match.qualifier else spelling
     if match.is_variant:
-        yield from render_interior(db, match, f"{number}. {spelling} (in {title})")
+        yield from render_interior(db, match, f"{number}. {label} (in {title})", sections)
         return
-    heading = title if spelling == headword else f"{spelling} → {title}"
+    status = "† " if OBSOLETE_ENTRY.match(entry.markup) else ""
+    if spelling != headword:
+        heading = f"{label} → {status}{title}"
+    else:
+        heading = status + (label if match.qualifier else title)
     yield f"{number}. {heading}"
+    if rendered_entries is None:
+        rendered_entries = {}
     seen = set()
     while entry.entry_id not in seen:
         seen.add(entry.entry_id)
-        for ipa, context in db.execute("""
-            SELECT ipa, context FROM pronunciations WHERE entry_id = ? ORDER BY seq
+        previous = rendered_entries.get(entry.entry_id)
+        if previous is not None:
+            yield f"   Same entry as result {previous}."
+            break
+        rendered_entries[entry.entry_id] = number
+        usages = headword_pronunciation_usage(entry.markup.encode("ascii"))
+        for seq, ipa, context in db.execute("""
+            SELECT seq, ipa, context FROM pronunciations WHERE entry_id = ? ORDER BY seq
         """, (entry.entry_id,)):
-            yield f"   IPA /{ipa}/" + (f" ({context})" if context else "")
-        for line in definition_lines(entry):
+            if seq in usages:
+                yield ipa_line(ipa, usages[seq], context)
+        for line in definition_lines(entry, sections):
             yield f"   {line}"
         reference = cross_reference(entry)
         if reference is None:
@@ -286,16 +364,21 @@ def main(argv=None):
     parser.add_argument("query", help="headword or a pattern using * and ?")
     parser.add_argument("--database", type=Path, default=DEFAULT_DATABASE,
                         help="path to the local OED SQLite database")
+    parser.add_argument("-f", "--forms", action="store_true", help="show dated spelling forms")
+    parser.add_argument("-e", "--etymology", action="store_true", help="show etymology")
+    parser.add_argument("-q", "--quotations", action="store_true", help="show quotations with their senses")
     args = parser.parse_args(argv)
+    sections = DisplaySections(args.forms, args.etymology, args.quotations)
 
     try:
         uri = args.database.resolve().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True)) as db:
             count = 0
+            rendered_entries = {}
             for count, match in enumerate(lookup(db, args.query), 1):
                 if count > 1:
                     print()
-                for line in render_match(db, match, count):
+                for line in render_match(db, match, count, rendered_entries, sections=sections):
                     print(line)
         sys.stdout.flush()
     except BrokenPipeError:

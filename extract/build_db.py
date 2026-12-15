@@ -11,6 +11,7 @@ import sqlite3
 from collections import Counter
 from contextlib import closing, contextmanager
 from datetime import date
+from itertools import zip_longest
 from pathlib import Path
 from string import digits, punctuation
 from struct import Struct
@@ -72,6 +73,12 @@ CREATE TABLE entry_locators (
 ) WITHOUT ROWID;
 """
 LOCATOR_FIELDS = ("entry_start", "locator", "byte_start", "byte_end")
+WORD_LIST_LABEL_SCHEMA = """
+CREATE TABLE word_list_labels (
+    row INTEGER PRIMARY KEY REFERENCES headwords(row),
+    qualifier BLOB NOT NULL CHECK (length(qualifier) = 2)
+);
+"""
 
 # Word List primary weights at OED2.DAT@0x145fe800. Lowercase
 # ASCII a–i are digit weights, independent of uppercase letter weights.
@@ -480,6 +487,26 @@ def load_locator_bounds(db, path):
     return count
 
 
+def load_word_list_labels(db, path):
+    db.execute(WORD_LIST_LABEL_SCHEMA)
+    stored = db.execute("SELECT row, key, is_variant, entry_id, locator FROM headwords ORDER BY row")
+
+    def labels():
+        for expected, (row, database_row) in enumerate(zip_longest(read_rows(path), stored)):
+            if row is None or database_row != (
+                row.row, row.primary_key.decode("ascii"), row.is_interior, row.entry_id, row.locator
+            ):
+                raise ValueError(f"Word List dump does not match database row {expected}")
+            qualifier = row.secondary_key[:2]
+            if (len(qualifier) != 2
+                    or not 0x30 <= qualifier[0] <= 0x7E
+                    or not b"a" <= qualifier[1:] <= b"t"):
+                raise ValueError(f"Invalid Word List qualifier at row {expected}")
+            yield row.row, qualifier
+
+    return db.executemany("INSERT INTO word_list_labels VALUES (?, ?)", labels()).rowcount
+
+
 def load_headwords(rows_path, entries_path, disc_path, output, locators=None):
     collation = WordListCollation.read(disc_path)
     digest = hashlib.sha256()
@@ -513,6 +540,7 @@ def load_headwords(rows_path, entries_path, disc_path, output, locators=None):
             ])
             if locators is not None:
                 load_locator_bounds(db, locators)
+            load_word_list_labels(db, rows_path)
     return {"database": str(output.resolve()), "entries": entries, "rows": rows}
 
 
@@ -554,7 +582,7 @@ def load_pronunciations(headwords_path, output):
     return {"database": str(output.resolve()), "pronunciations": count}
 
 
-def load_passages(database, locators, output):
+def load_row_data(database, rows_path, loader, output, count_key):
     source = database.resolve()
     if not source.is_relative_to(BUILD_DIR.resolve()):
         raise ValueError(f"Read derived dictionary databases under {BUILD_DIR}")
@@ -562,8 +590,16 @@ def load_passages(database, locators, output):
         with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as original:
             original.backup(db)
         with db:
-            count = load_locator_bounds(db, locators)
-    return {"database": str(output.resolve()), "interior_locators": count}
+            count = loader(db, rows_path)
+    return {"database": str(output.resolve()), count_key: count}
+
+
+def load_passages(database, locators, output):
+    return load_row_data(database, locators, load_locator_bounds, output, "interior_locators")
+
+
+def load_labels(database, rows, output):
+    return load_row_data(database, rows, load_word_list_labels, output, "word_list_labels")
 
 
 def main():
@@ -590,6 +626,10 @@ def main():
     passages.add_argument("database", type=Path, help="existing lookup database")
     passages.add_argument("locators", type=Path, help="oed-dump --locators CSV")
     passages.add_argument("--output", type=Path, required=True, help="new database under build/")
+    labels = subcommands.add_parser("load-labels", help="add Word List labels to a database copy")
+    labels.add_argument("database", type=Path, help="existing lookup database")
+    labels.add_argument("rows", type=Path, help="oed-dump --rows CSV for that database")
+    labels.add_argument("--output", type=Path, required=True, help="new database under build/")
     args = parser.parse_args()
     try:
         if args.command == "inventory":
@@ -600,8 +640,10 @@ def main():
             result = load_headwords(args.rows, args.entries, args.disc, args.output, args.locators)
         elif args.command == "load-pronunciations":
             result = load_pronunciations(args.headwords, args.output)
-        else:
+        elif args.command == "load-passages":
             result = load_passages(args.database, args.locators, args.output)
+        else:
+            result = load_labels(args.database, args.rows, args.output)
     except (OSError, ValueError, csv.Error, sqlite3.Error) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
     print(json.dumps(result, ensure_ascii=False, indent=2))

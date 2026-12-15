@@ -76,6 +76,35 @@ assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 assert db.execute("SELECT count(*), sum(is_variant) FROM headwords").fetchone() == (473257, 152822)
 assert db.execute("SELECT count(*) FROM entries").fetchone() == (291588,)
 assert db.execute("SELECT count(*) FROM entry_locators").fetchone() == (150340,)
+assert db.execute("SELECT count(*) FROM word_list_labels").fetchone() == (473257,)
+rendered = {}
+and_matches = list(lookup(db, "and"))
+assert len(and_matches) == 9
+and_prep = list(render_match(db, and_matches[0], 1, rendered))
+and_conj = list(render_match(db, and_matches[1], 2, rendered))
+assert and_prep[0] == "1. and prep" and len(and_prep) > 2
+assert [line for line in and_prep if line.startswith("   IPA /")] == [
+    "   IPA /ænd/ (conj. formerly prep.)",
+    "   IPA /ənd/ (conj. formerly prep.)",
+    "   IPA /ən/ (famil., conj. formerly prep.)",
+    "   IPA /(ə)n/ (famil., conj. formerly prep.)",
+]
+assert db.execute("SELECT code FROM pronunciations WHERE entry_id = ? AND seq = 4",
+                  (and_matches[0].entry.entry_id,)).fetchone() == ("(@)nd",)
+assert and_conj == ["2. and conj 1", "   Same entry as result 1."]
+assert list(render_match(db, and_matches[4], 5))[0] == "5. and- → † angetness"
+for index, entity, glyph in [(6, "&ohook.", "ǫ"), (7, "&abreve.", "ă")]:
+    output = "\n".join(render_match(db, and_matches[index], index + 1))
+    assert glyph in output and entity not in output, entity
+
+cli = [sys.executable, "-B", "extract/lookup.py", "--database", database]
+short = subprocess.check_output([*cli, "-feq", "and"], text=True)
+long = subprocess.check_output([*cli, "and", "--forms", "--etymology", "--quotations"], text=True)
+assert short == long
+shared_entry = short.split("\n2. and conj 1\n", 1)[0]
+assert any(line.startswith("   Forms:") for line in shared_entry.splitlines())
+assert any(line.startswith("   Etymology:") and "/(ə)nd/" in line for line in shared_entry.splitlines())
+assert sum(line.startswith("     Quotation:") for line in shared_entry.splitlines()) == 197
 assert not db.execute("""
     SELECT entry_id, locator FROM headwords WHERE is_variant
     EXCEPT SELECT entry_id, locator FROM entry_locators LIMIT 1

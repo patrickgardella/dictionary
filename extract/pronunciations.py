@@ -5,6 +5,11 @@ from typing import NamedTuple
 
 PHONETIC = re.compile(rb"<ph(?: [^>]*)?>([^<]*)</ph>")
 PHONETIC_OPEN = re.compile(rb"<ph(?: [^>]*)?>")
+HEADWORD_GROUP = re.compile(rb"<hg(?: [^>]*)?>(.*?)</hg>", re.DOTALL)
+PRONUNCIATION_GROUP = re.compile(rb"<pr(?: [^>]*)?>(.*?)</pr>", re.DOTALL)
+PRONUNCIATION_ITEMS = re.compile(
+    PHONETIC.pattern + rb"|<la(?: [^>]*)?>(.*?)</la>", re.DOTALL
+)
 ELEMENT = re.compile(rb"<(/?)([a-z][a-z0-9]*)(?: [^>]*)?>")
 CONTEXT_LABELS = {b"hg": b"ps", b"sub": b"bl", b"vfl": b"vf"}
 
@@ -30,6 +35,32 @@ def to_ipa(code):
         except KeyError as error:
             raise ValueError(f"Unmapped pronunciation code U+{ord(error.args[0]):04X}") from error
     return "(r)".join(runs), "r".join(runs), "".join(runs)
+
+
+def pronunciation_usage(markup, start=0, end=None):
+    """Map form offsets to the preceding usage label in their pronunciation group."""
+    if end is None:
+        end = len(markup)
+    for group in PRONUNCIATION_GROUP.finditer(markup, start, end):
+        usage = b""
+        for item in PRONUNCIATION_ITEMS.finditer(markup, *group.span(1)):
+            if item[2] is not None:
+                usage = item[2]
+            else:
+                yield item.start(), usage
+
+
+def headword_pronunciation_usage(markup):
+    """Map headword pronunciation sequence numbers to their source usage labels."""
+    headword = HEADWORD_GROUP.search(markup)
+    if headword is None:
+        return {}
+    usages = dict(pronunciation_usage(markup, *headword.span(1)))
+    return {
+        seq: usages[form.start()]
+        for seq, form in enumerate(PHONETIC.finditer(markup, 0, headword.end(1)))
+        if form.start() in usages
+    }
 
 
 class Element(NamedTuple):

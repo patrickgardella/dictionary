@@ -251,3 +251,17 @@ Built `extract/oed_dump.c` with the local `oed_data.c` (refactored):
 ### Remaining work for later steps:
 
 The application can consume the verified SQLite data and the search folding rules in the [extractor README](../extract/README.md).
+
+### DOSBox-X comparison for and
+
+**Confirmed.** The original Word List shows nine consecutive matching rows (10551–10559). The typed lookup initially selects row 10551, displayed as `and-`, and opening it shows the `angetness` entry. The CLI moves exact `and` spellings ahead of the affixed spellings. The original expands the row qualifier bytes at `1010:83ce`. The rows at 10553 and 10554 display as `and prep` and `and conj 1`, respectively. Both open the same entry at locator `0x001226ff` with identical entry panes.
+
+**Confirmed.** The SQLite build now retains both qualifier bytes for every Word List row. The CLI expands them with the grammar, homograph, and marker rules from `1010:83ce`. For `and`, the first row displays the shared body and the second row keeps its own label with a reference to the first result. The shared-entry check uses the entry ID, so distinct interior passages still render independently.
+
+**Confirmed.** At locator `0x001226ff`, four pronunciation spans belong to the headword group. The original shows `famil.` before the two reduced forms. The CLI now displays the four headword forms and labels both reduced forms `famil.`. A fifth span at decoded byte offset `0x081d` remains in the etymology markup and the pronunciation table as sequence 4.
+
+**Confirmed.** The shared entry at `0x001226ff` starts its forms block at decoded byte offset `0x0099`, its etymology at `0x0248`, and its first quotation group at `0x09b7`. The original displays these sections in context. The CLI displays them on request with `--forms`, `--etymology`, and `--quotations`. The quotation option displays all 197 quotations for this entry, and the etymology option displays the pronunciation at `0x081d` inline.
+
+**Confirmed.** The original displays a dagger in the `angetness` pane. Its entry at `0x0012a55f` starts with `<e st=obs>`. The original status formatter at `1000:adc8` selects the dagger for that attribute, and the CLI now shows it in the heading. The entity formatter at `1000:71e0` uses `o` with Plantin OUP symbol slot `0xf0a5` for `ohook` and `a` with `0xf08f` for `abreve`. Inspection of the original font shows a hook below and a breve above. The CLI renders them as `ǫ` and `ă`. Their first occurrences in the prefix at `0x0012380f` and first suffix at `0x0012386c` are at decoded offsets `0x011d` and `0x01fd`, respectively.
+
+The evidence is retained locally under `build/entity-verification/`, including `and-word-list.png`, `and-first-entry.png`, and the separately selected preposition and conjunction captures.

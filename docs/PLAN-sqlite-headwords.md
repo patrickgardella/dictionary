@@ -122,6 +122,11 @@ CREATE TABLE headwords (
 
 CREATE INDEX headwords_key ON headwords(key);
 
+CREATE TABLE word_list_labels (
+  row       INTEGER PRIMARY KEY REFERENCES headwords(row),
+  qualifier BLOB NOT NULL CHECK (length(qualifier) = 2)
+);
+
 CREATE TABLE entry_locators (
   entry_id   INTEGER NOT NULL REFERENCES entries(entry_id),
   locator    INTEGER NOT NULL CHECK (locator > entry_id),
