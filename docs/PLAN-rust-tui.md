@@ -1,6 +1,8 @@
 # Rust terminal interface for dictionary lookup
 
-Status 2026-12-15 — Planned. The operator requested a Rust TUI as a separate deliverable after the testing CLI and before the modern application.
+Status 2026-12-15 — [First Rust TUI build](../tui/README.md) ready for operator review. The modern application remains a later phase.
+
+The host suite passed with 11 synthetic tests. A local comparison matched ordered IDs across 14 searches and the CLI text for 54 selected results. A pseudo-terminal smoke test covered navigation, resize, replacement searches, and shell restoration. No new emulator comparison was made.
 
 A reader should be able to look up a word, choose among matches, read a long entry, and return to the same result list for another selection without restarting the program.
 
@@ -8,11 +10,11 @@ A reader should be able to look up a word, choose among matches, read a long ent
 
 Use split panes with search results on the left and the selected entry on the right. When the terminal is too narrow to read both panes, switch to separate results and entry screens. Preserve the query, selection, and reading position when resizing.
 
-## 1. Review the interaction before coding
+## 1. Review the interaction
 
-Walk through a terminal sketch with the operator using invented entries. Show a single match, several homographs, a variant, and a narrow terminal. Confirm the key bindings and whether a single match automatically moves focus to the entry.
+Review the working build with a single match, several homographs, a variant, and a narrow terminal. The first build automatically focuses a single match. Confirm this default and the key bindings with the operator.
 
-Proposed starting point for review:
+First build for review
 
 - Submit a headword or pattern from a search field. Keep it editable after a miss.
 - Move through labeled results with the arrow keys. Update the right pane as the selection moves. Enter focuses the entry or opens it on a narrow terminal. Page Up and Page Down scroll it. Escape returns focus to the results without losing the selection or scroll position.

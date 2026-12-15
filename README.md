@@ -13,7 +13,7 @@ The SQLite lookup CLI is complete for testing. Run `python3 -B extract/lookup.py
 ## Delivery order
 
 1. **Complete** — [SQLite database and testing CLI](docs/PLAN-sqlite-headwords.md). Keep the CLI as a reference for later clients.
-2. **Next** — [Rust terminal user interface](docs/PLAN-rust-tui.md) for interactive headword lookup and entry display.
+2. **Ready for review** — [Run the Rust terminal reader](tui/README.md) for interactive headword lookup and entry display. See the [TUI plan](docs/PLAN-rust-tui.md).
 3. **Later** — Modern application. Review the TUI with the operator before starting this phase.
 
 See [CD format findings](docs/CD-FORMAT-FINDINGS.md) for evidence and known limitations.

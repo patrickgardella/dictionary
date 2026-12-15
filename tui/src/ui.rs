@@ -1,0 +1,382 @@
+use crossterm::event::{KeyCode::*, KeyEvent, KeyModifiers};
+use oed_tui::lookup::Hit;
+use ratatui::{
+    prelude::*,
+    widgets::{Block, Paragraph},
+};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+#[derive(Default, PartialEq, Clone, Copy)]
+enum Focus {
+    #[default]
+    Search,
+    Results,
+    Entry,
+}
+
+#[derive(PartialEq, Debug)]
+pub enum Action {
+    None,
+    Search,
+    Quit,
+}
+
+#[derive(Default)]
+pub struct App {
+    pub input: String,
+    cursor: usize,
+    focus: Focus,
+    pub hits: Vec<Hit>,
+    pub selected: usize,
+    busy: bool,
+    message: String,
+    body: String,
+    lines: Vec<String>,
+    width: usize,
+    height: usize,
+    scroll: usize,
+}
+
+fn safe(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
+        .collect()
+}
+fn pane(title: String, active: bool) -> Block<'static> {
+    Block::bordered()
+        .title(title.bold())
+        .border_style(if active { Color::Cyan } else { Color::DarkGray })
+}
+
+impl App {
+    pub fn finish(&mut self, result: anyhow::Result<()>) {
+        self.busy = false;
+        if let Err(e) = result {
+            self.hits.clear();
+            self.message = safe(&e.to_string());
+            self.focus = Focus::Search;
+        } else if self.hits.is_empty() {
+            self.message = "No matches. Edit the search above.".into();
+            self.focus = Focus::Search;
+        } else if self.hits.len() == 1 && self.focus == Focus::Results {
+            self.focus = Focus::Entry;
+        }
+    }
+
+    pub fn set_body(&mut self, body: String) {
+        self.body = safe(&body);
+        self.width = 0;
+        self.scroll = 0;
+    }
+
+    fn edit(&mut self, key: KeyEvent) -> Action {
+        let before = self.input[..self.cursor]
+            .grapheme_indices(true)
+            .next_back()
+            .map_or(0, |(i, _)| i);
+        let after = self.input[self.cursor..]
+            .graphemes(true)
+            .next()
+            .map_or(self.cursor, |g| self.cursor + g.len());
+        match key.code {
+            Enter => {
+                self.hits.clear();
+                self.selected = 0;
+                self.message.clear();
+                self.busy = true;
+                self.focus = Focus::Results;
+                self.set_body(String::new());
+                return Action::Search;
+            }
+            Esc | Down if !self.hits.is_empty() => self.focus = Focus::Results,
+            Esc => return Action::Quit,
+            Left => self.cursor = before,
+            Right => self.cursor = after,
+            Home => self.cursor = 0,
+            End => self.cursor = self.input.len(),
+            Backspace => {
+                self.input.drain(before..self.cursor);
+                self.cursor = before;
+            }
+            Delete => {
+                self.input.drain(self.cursor..after);
+            }
+            Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.input.clear();
+                self.cursor = 0;
+            }
+            Char(c) if !c.is_control() && !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.input.insert(self.cursor, c);
+                self.cursor += c.len_utf8();
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
+    pub fn key(&mut self, key: KeyEvent) -> Action {
+        if key.code == Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return Action::Quit;
+        }
+        if self.focus == Focus::Search {
+            return self.edit(key);
+        }
+        let last = self.hits.len().saturating_sub(1);
+        let page = self.height.saturating_sub(1).max(1);
+        let reading = self.focus == Focus::Entry;
+        match key.code {
+            Char('q') => return Action::Quit,
+            Char('/') => {
+                self.input.clear();
+                self.cursor = 0;
+                self.focus = Focus::Search;
+            }
+            Esc if reading => self.focus = Focus::Results,
+            Esc => self.focus = Focus::Search,
+            Enter | Tab | Right if !self.hits.is_empty() => {
+                self.focus = if reading {
+                    Focus::Results
+                } else {
+                    Focus::Entry
+                }
+            }
+            Left if reading => self.focus = Focus::Results,
+            Up | Down | PageUp | PageDown | Home | End => {
+                let (pos, max) = if reading {
+                    (
+                        &mut self.scroll,
+                        self.lines.len().saturating_sub(self.height),
+                    )
+                } else {
+                    (&mut self.selected, last)
+                };
+                *pos = match key.code {
+                    Home => 0,
+                    End => max,
+                    Up => pos.saturating_sub(1),
+                    Down => *pos + 1,
+                    PageUp => pos.saturating_sub(page),
+                    _ => *pos + page,
+                }
+                .min(max);
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
+    pub fn draw(&mut self, f: &mut Frame) {
+        let area = f.area();
+        if area.width < 24 || area.height < 8 {
+            f.render_widget(Paragraph::new("Enlarge terminal · Ctrl-C exits"), area);
+            return;
+        }
+        let [top, center, footer] = Layout::vertical([
+            Constraint::Length(3),
+            Constraint::Min(0),
+            Constraint::Length(1),
+        ])
+        .areas(area);
+        let editing = self.focus == Focus::Search;
+        let reading = self.focus == Focus::Entry;
+        let mut prefix = &self.input[..self.cursor];
+        let max = top.width as usize - 5;
+        while prefix.width() > max {
+            prefix = &prefix[prefix.graphemes(true).next().unwrap().len()..];
+        }
+        let visible = &self.input[self.cursor - prefix.len()..];
+        f.render_widget(
+            Paragraph::new(format!(" {visible}")).block(pane(" OED  /  Headword ".into(), editing)),
+            top,
+        );
+        if editing {
+            f.set_cursor_position((top.x + 2 + prefix.width() as u16, top.y + 1));
+        }
+        let split = area.width >= 76;
+        let [left, right] = if split {
+            Layout::horizontal([
+                Constraint::Length((area.width / 3).min(42)),
+                Constraint::Min(0),
+            ])
+            .areas(center)
+        } else {
+            [center, center]
+        };
+        self.height = center.height as usize - 2;
+        if split || !reading {
+            let count = self.hits.len();
+            let title = if self.busy {
+                format!(" Searching · {count} ")
+            } else if count == 0 {
+                " Results ".into()
+            } else {
+                format!(" Results · {} / {} ", self.selected + 1, count)
+            };
+            let start = self
+                .selected
+                .saturating_sub(self.height / 2)
+                .min(count.saturating_sub(self.height));
+            let rows: Vec<Line> = self
+                .hits
+                .iter()
+                .enumerate()
+                .skip(start)
+                .take(self.height)
+                .map(|(i, hit)| {
+                    let label = safe(&hit.label);
+                    if i == self.selected {
+                        Line::from(format!(" › {label}")).black().on_cyan().bold()
+                    } else {
+                        Line::from(format!("   {label}"))
+                    }
+                })
+                .collect();
+            let list = if count > 0 {
+                Paragraph::new(rows)
+            } else {
+                let msg = if self.busy {
+                    "Searching…"
+                } else if self.message.is_empty() {
+                    "Enter a word or use * and ? for wildcards."
+                } else {
+                    &self.message
+                };
+                Paragraph::new(msg).wrap(ratatui::widgets::Wrap { trim: true })
+            };
+            f.render_widget(list.block(pane(title, self.focus == Focus::Results)), left);
+        }
+        if split || reading {
+            self.entry(f, right, reading);
+        }
+        let help = match self.focus {
+            Focus::Search => " Enter search   Ctrl-U clear   * any length   ? one   Ctrl-C quit",
+            Focus::Results => " ↑↓ select   Enter read   / new search   Esc edit   q quit",
+            Focus::Entry => " ↑↓ scroll   PgUp/PgDn page   Esc results   / search   q quit",
+        };
+        f.render_widget(Paragraph::new(help).cyan(), footer);
+    }
+
+    fn entry(&mut self, f: &mut Frame, rect: Rect, reading: bool) {
+        let width = rect.width as usize - 2;
+        if width != self.width {
+            let anchor: usize = self
+                .lines
+                .iter()
+                .take(self.scroll)
+                .map(|s| s.len() + 1)
+                .sum();
+            self.width = width;
+            self.lines = textwrap::wrap(
+                &self.body,
+                textwrap::Options::new(width).wrap_algorithm(textwrap::WrapAlgorithm::FirstFit),
+            )
+            .into_iter()
+            .map(|s| s.into_owned())
+            .collect();
+            let mut offset = 0;
+            self.scroll = self
+                .lines
+                .iter()
+                .take_while(|s| {
+                    offset += s.len() + 1;
+                    offset <= anchor
+                })
+                .count();
+        }
+        self.scroll = self
+            .scroll
+            .min(self.lines.len().saturating_sub(self.height));
+        let title = if self.lines.len() > self.height {
+            format!(" Entry · {} / {} ", self.scroll + 1, self.lines.len())
+        } else {
+            " Entry ".into()
+        };
+        let content: Vec<Line> = self
+            .lines
+            .iter()
+            .enumerate()
+            .skip(self.scroll)
+            .take(self.height)
+            .map(|(i, s)| {
+                let line = Line::from(s.as_str());
+                if i == 0 { line.bold().yellow() } else { line }
+            })
+            .collect();
+        f.render_widget(Paragraph::new(content).block(pane(title, reading)), rect);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn press(app: &mut App, code: crossterm::event::KeyCode) -> Action {
+        app.key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+    fn draw(app: &mut App, width: u16) -> String {
+        let mut t = Terminal::new(backend::TestBackend::new(width, 14)).unwrap();
+        t.draw(|f| app.draw(f)).unwrap();
+        t.backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect()
+    }
+    fn hit(row: i64) -> Hit {
+        Hit {
+            row,
+            spelling: "moonbell".into(),
+            entry_id: row,
+            locator: row,
+            is_variant: false,
+            label: format!("moonbell {row}"),
+        }
+    }
+    #[test]
+    fn navigation_and_resize_preserve_the_selected_result() {
+        let mut app = App::default();
+        for c in "moon*".chars() {
+            press(&mut app, Char(c));
+        }
+        assert_eq!(press(&mut app, Enter), Action::Search);
+        app.hits = vec![hit(1), hit(2)];
+        app.finish(Ok(()));
+        press(&mut app, Down);
+        app.set_body("A long synthetic entry. ".repeat(120));
+        let wide = draw(&mut app, 100);
+        assert!(wide.contains("moonbell 2") && wide.contains("synthetic"));
+        press(&mut app, Enter);
+        press(&mut app, PageDown);
+        let narrow = draw(&mut app, 42);
+        assert!(!narrow.contains("moonbell 2") && narrow.contains("synthetic"));
+        assert!(app.scroll > 0);
+        let position = app.scroll;
+        press(&mut app, Esc);
+        assert!(draw(&mut app, 42).contains("moonbell 2"));
+        press(&mut app, Enter);
+        draw(&mut app, 42);
+        assert_eq!((app.selected, app.scroll), (1, position));
+        assert_eq!(app.input, "moon*");
+        assert!(draw(&mut app, 20).contains("Enlarge"));
+    }
+    #[test]
+    fn edits_graphemes_and_recovers_from_misses() {
+        let mut app = App::default();
+        for c in "ace\u{301}".chars() {
+            press(&mut app, Char(c));
+        }
+        press(&mut app, Backspace);
+        assert_eq!(app.input, "ac");
+        press(&mut app, Enter);
+        app.finish(Ok(()));
+        assert!(draw(&mut app, 90).contains("No matches"));
+        press(&mut app, Char('e'));
+        press(&mut app, Enter);
+        app.hits.push(hit(1));
+        app.finish(Ok(()));
+        assert!(app.focus == Focus::Entry);
+        assert_eq!(app.input, "ace");
+        assert_eq!(press(&mut app, Char('q')), Action::Quit);
+    }
+}
