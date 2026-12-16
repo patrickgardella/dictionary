@@ -77,7 +77,7 @@ fn label(spelling: &str, qualifier: Option<[u8; 2]>) -> String {
 
 pub fn search(db: &Connection, query: &str) -> Result<Vec<Hit>> {
     let mut hits = Vec::new();
-    batches(db, query, |batch| {
+    ordered_batches(db, query, false, |batch| {
         hits.extend(batch);
         true
     })?;
@@ -85,10 +85,6 @@ pub fn search(db: &Connection, query: &str) -> Result<Vec<Hit>> {
 }
 
 /// Stream one ordered query. Returning false drops the SQLite cursor immediately.
-pub fn batches(db: &Connection, query: &str, send: impl FnMut(Vec<Hit>) -> bool) -> Result<()> {
-    ordered_batches(db, query, false, send)
-}
-
 pub fn ordered_batches(
     db: &Connection,
     query: &str,
@@ -103,23 +99,14 @@ pub fn ordered_batches(
     } else {
         "="
     };
-    let (field, join) = if db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='word_list_labels')",
-        [],
-        |row| row.get::<_, bool>(0),
-    )? {
-        ("l.qualifier", "LEFT JOIN word_list_labels l ON l.row=h.row")
-    } else {
-        ("NULL", "")
-    };
     let order = if original {
         "h.row"
     } else {
         "h.is_variant, (h.display = ?2) DESC, h.row"
     };
     let mut stmt = db.prepare_cached(&format!(
-        "SELECT h.row, h.display, h.entry_id, h.locator, h.is_variant, {field}
-         FROM headwords h {join}
+        "SELECT h.row, h.display, h.entry_id, h.locator, h.is_variant, l.qualifier
+         FROM headwords h LEFT JOIN word_list_labels l ON l.row = h.row
          WHERE h.key {operator} ?1
          ORDER BY {order}"
     ))?;
@@ -201,13 +188,12 @@ mod tests {
     fn broad_search_can_stop_after_first_batch() {
         let db = fixture();
         db.execute_batch(
-            "DROP TABLE word_list_labels;
-           WITH RECURSIVE n(x) AS (VALUES(4) UNION ALL SELECT x+1 FROM n WHERE x<500)
+            "WITH RECURSIVE n(x) AS (VALUES(4) UNION ALL SELECT x+1 FROM n WHERE x<500)
            INSERT INTO headwords SELECT x,'test','TEST',x,x,0 FROM n;",
         )
         .unwrap();
         let mut received = 0;
-        batches(&db, "*", |batch| {
+        ordered_batches(&db, "*", false, |batch| {
             received += batch.len();
             false
         })

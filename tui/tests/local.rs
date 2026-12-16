@@ -117,7 +117,7 @@ fn broad_search() -> anyhow::Result<()> {
         Connection::open_with_flags("../build/sqlite/oed.db", OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let start = Instant::now();
     let mut count = 0;
-    lookup::batches(&db, "*", |batch| {
+    lookup::ordered_batches(&db, "*", false, |batch| {
         if count == 0 {
             eprintln!("First batch in {:?}", start.elapsed());
         }

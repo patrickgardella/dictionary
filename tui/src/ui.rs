@@ -4,7 +4,7 @@ use crossterm::event::{
 };
 use oed_tui::{
     lookup::Hit,
-    render::{Document, Link},
+    render::{Document, LINK_MARK, Link},
 };
 use ratatui::{
     prelude::*,
@@ -61,9 +61,11 @@ pub struct App {
     active: Option<usize>,
     pub linked: bool,
     pub sense: Option<String>,
+    sense_index: Vec<String>,
     pub notice: String,
     selection: selection::Selection,
     continuations: std::collections::HashSet<usize>,
+    sources: Vec<usize>,
     pub copy_status: Option<&'static str>,
     lines: Vec<String>,
     quote_depths: Vec<usize>,
@@ -83,29 +85,37 @@ fn pane(title: String, active: bool) -> Block<'static> {
         .border_style(if active { Color::Cyan } else { Color::DarkGray })
 }
 
+#[derive(Default)]
+struct Wrapped {
+    lines: Vec<String>,
+    /// Lines that continue the previous one after a soft wrap.
+    continuations: std::collections::HashSet<usize>,
+    /// The first wrapped line of each body line.
+    sources: Vec<usize>,
+}
+
 // Apply terminal spacing after rendering so CLI comparisons still check the content.
 #[cfg(test)]
 fn entry_lines(body: &str, width: usize) -> Vec<String> {
-    wrap_entry(body, width, &mut Default::default())
+    wrap_entry(body, width).lines
 }
-fn wrap_entry(
-    body: &str,
-    width: usize,
-    soft: &mut std::collections::HashSet<usize>,
-) -> Vec<String> {
-    soft.clear();
+fn wrap_entry(body: &str, width: usize) -> Wrapped {
     use std::sync::LazyLock;
-    static LABEL: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"^(?:(?:[0-9]+[a-z]?|[IVXLCDM]+|[a-z])\. )+").unwrap());
+    static LABEL: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^(?:(?:[0-9]+[a-z]?|[IVXLCDM]+|[A-Z]|[a-z])\. )+").unwrap()
+    });
     static NESTED: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"^((?:[IVXLCDM]+\. )?[0-9]+[a-z]\. )([a-z]\. )").unwrap()
+        regex::Regex::new(r"^((?:(?:[IVXLCDM]+|[A-Z])\. )*[0-9]+[a-z]\. )([a-z]\. )").unwrap()
     });
     let mut source = body.lines().peekable();
     let Some(title) = source.next() else {
-        return Vec::new();
+        return Wrapped::default();
     };
+    let mut soft = std::collections::HashSet::new();
+    let mut sources = vec![0];
     let mut heading = title.to_owned();
     while let Some(ipa) = source.next_if(|line| line.starts_with("IPA /")) {
+        sources.push(0);
         if heading.width() + 3 + ipa.width() <= width {
             heading.push_str(" — ");
         } else {
@@ -155,6 +165,7 @@ fn wrap_entry(
         }
         previous_section = section;
         let start = lines.len();
+        sources.push(start);
         if let Some(citation) = line.strip_prefix("  Quotation: ") {
             let first = format!("{indent}  ┃ ");
             let rest = format!("{indent}  │ ");
@@ -182,7 +193,11 @@ fn wrap_entry(
         );
         soft.extend(start + 1..lines.len());
     }
-    lines
+    Wrapped {
+        lines,
+        continuations: soft,
+        sources,
+    }
 }
 
 // Cache the nesting level at each line break so scrolling can start mid-quotation.
@@ -276,6 +291,7 @@ impl App {
     pub fn set_document(&mut self, doc: Document) {
         self.set_body(doc.body);
         self.links = doc.links;
+        self.sense_index = doc.sense_index;
     }
 
     pub fn destination(&self, link: &Link, hit: Option<Hit>) -> Self {
@@ -283,7 +299,6 @@ impl App {
             input: link.word.clone(),
             query: link.word.clone(),
             cursor: link.word.len(),
-
             original: self.original,
             linked: true,
             focus: Focus::Results,
@@ -303,6 +318,7 @@ impl App {
     pub fn set_body(&mut self, body: String) {
         self.clear_selection();
         self.links.clear();
+        self.sense_index.clear();
         self.active = None;
         self.body = safe(&body);
         self.width = 0;
@@ -397,12 +413,11 @@ impl App {
             self.active = None;
         }
         match key.code {
-            Enter if reading && self.active.is_some() => {
-                if self.busy {
-                    self.notice = "Waiting for results…".into();
-                } else if let Some(i) = self.active {
+            Enter if reading && let Some(i) = self.active => {
+                if !self.busy {
                     return Action::Follow(i);
                 }
+                self.notice = "Waiting for results…".into();
             }
             Esc if self.active.is_some() => self.active = None,
             Char('f') => self.sections.forms ^= true,
@@ -639,11 +654,10 @@ impl App {
         }
         self.highlight(f);
         let link_help;
-        let help = match self.focus {
-            _ if self.copy_status.is_some() => self.copy_status.unwrap(),
+        let help = match (self.focus, self.copy_status, self.active) {
+            (_, Some(status), _) => status,
             _ if !self.notice.is_empty() => &self.notice,
-            Focus::Entry if self.active.is_some() => {
-                let i = self.active.unwrap();
+            (Focus::Entry, _, Some(i)) => {
                 link_help = format!(
                     " [{}] Enter follow · {}   Tab next   Esc back",
                     i + 1,
@@ -651,13 +665,15 @@ impl App {
                 );
                 &link_help
             }
-            Focus::Entry | Focus::Results if !self.links.is_empty() => {
+            (Focus::Entry | Focus::Results, ..) if !self.links.is_empty() => {
                 " Tab or ] links   1–9 select   ↑↓ move   Esc back   / search   q quit"
             }
-            Focus::Entry if self.linked => " Esc back   ↑↓ scroll   / search   q quit",
-            Focus::Search => " Enter search   Ctrl-U clear   * any length   ? one   Ctrl-C quit",
-            Focus::Results => " ↑↓ select   Enter read   / new search   Esc edit   q quit",
-            Focus::Entry => " ↑↓ scroll   PgUp/PgDn page   Esc results   / search   q quit",
+            (Focus::Entry, ..) if self.linked => " Esc back   ↑↓ scroll   / search   q quit",
+            (Focus::Search, ..) => {
+                " Enter search   Ctrl-U clear   * any length   ? one   Ctrl-C quit"
+            }
+            (Focus::Results, ..) => " ↑↓ select   Enter read   / new search   Esc edit   q quit",
+            (Focus::Entry, ..) => " ↑↓ scroll   PgUp/PgDn page   Esc results   / search   q quit",
         };
         f.render_widget(Paragraph::new(help).cyan(), footer);
     }
@@ -674,7 +690,10 @@ impl App {
                 .map(|s| s.len() + 1)
                 .sum();
             self.width = width;
-            self.lines = wrap_entry(&self.body, width, &mut self.continuations);
+            let wrapped = wrap_entry(&self.body, width);
+            self.lines = wrapped.lines;
+            self.continuations = wrapped.continuations;
+            self.sources = wrapped.sources;
             self.quote_depths = quote_depths(&self.lines);
             let mut offset = 0;
             self.scroll = self
@@ -690,16 +709,22 @@ impl App {
             && let Some(sense) = self.sense.take()
             && !sense.is_empty()
         {
-            let prefix = format!("{sense}. ");
-            if let Some(i) = self.lines.iter().position(|line| line.starts_with(&prefix)) {
-                self.scroll = i;
-            } else {
-                self.notice = format!(" Sense {} unavailable · showing entry", safe(&sense));
+            use oed_tui::sense::{Miss, resolve};
+            match resolve(self.sense_index.iter().map(String::as_str), &sense) {
+                Ok(index) => self.scroll = self.sources[index],
+                Err(reason) => {
+                    self.scroll = 0;
+                    let issue = match reason {
+                        Miss::Missing => "unavailable",
+                        Miss::Ambiguous => "ambiguous",
+                    };
+                    self.notice = format!(" Sense {} {issue} · showing entry", safe(&sense));
+                }
             }
         }
         // The entry may have just become visible in a single-pane terminal.
         if let Some(index) = self.active {
-            let marker = format!("[{}]", index + 1);
+            let marker = format!("[{LINK_MARK}{}]", index + 1);
             if let Some(i) = self.lines.iter().position(|s| s.contains(&marker)) {
                 self.scroll = i.saturating_sub(self.height / 2);
             }
@@ -739,44 +764,45 @@ impl App {
                     spans.push(s[..start].magenta().bold());
                 }
                 static MARKER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-                    regex::Regex::new(r"\[([0-9]+)\]|‹[^›]*›|[“”]").unwrap()
+                    regex::Regex::new(&format!(r"\[{LINK_MARK}([0-9]+)\]|‹[^›]*›|[“”]")).unwrap()
                 });
                 for cap in MARKER.captures_iter(s) {
-                    let mark = cap.get(0).unwrap();
-                    if matches!(mark.as_str(), "“" | "”") {
+                    let m = cap.get(0).unwrap();
+                    if matches!(m.as_str(), "“" | "”") {
                         if !citation {
                             continue;
                         }
-                        spans.push(Span::styled(&s[start..mark.start()], styled(depth)));
-                        if mark.as_str() == "“" {
+                        spans.push(Span::styled(&s[start..m.start()], styled(depth)));
+                        if m.as_str() == "“" {
                             depth += 1;
                         }
-                        spans.push(Span::styled(mark.as_str(), styled(depth)));
-                        if mark.as_str() == "”" {
+                        spans.push(Span::styled(m.as_str(), styled(depth)));
+                        if m.as_str() == "”" {
                             depth = depth.saturating_sub(1);
                         }
-                        start = mark.end();
+                        start = m.end();
                         continue;
                     }
                     if cap.get(1).is_none() {
-                        let m = cap.get(0).unwrap();
                         spans.push(Span::styled(&s[start..m.start()], styled(depth)));
                         spans.push(m.as_str().bold().yellow());
                         start = m.end();
                         continue;
                     }
+                    spans.push(Span::styled(&s[start..m.start()], styled(depth)));
+                    start = m.end();
+                    let label = format!("[{}]", &cap[1]);
                     let Some(id) = cap[1]
                         .parse::<usize>()
                         .ok()
                         .filter(|id| (1..=self.links.len()).contains(id))
                     else {
+                        spans.push(Span::styled(label, styled(depth)));
                         continue;
                     };
-                    let m = cap.get(0).unwrap();
-                    spans.push(Span::styled(&s[start..m.start()], styled(depth)));
                     // Use terminal cell widths rather than UTF-8 byte offsets.
                     let x = s[..m.start()].width();
-                    let len = m.as_str().width();
+                    let len = label.width();
                     if x + len <= width {
                         self.targets.links.push((
                             Rect::new(
@@ -789,11 +815,10 @@ impl App {
                         ));
                     }
                     spans.push(if self.active == Some(id - 1) {
-                        m.as_str().black().on_cyan()
+                        label.black().on_cyan()
                     } else {
-                        m.as_str().cyan().underlined()
+                        label.cyan().underlined()
                     });
-                    start = m.end();
                 }
                 spans.push(Span::styled(&s[start..], styled(depth)));
                 let line = Line::from(spans);
@@ -876,7 +901,8 @@ mod tests {
         assert_eq!(app.selected, 4);
         assert!(app.focus == Focus::Entry);
         app.set_document(Document {
-            body: format!("bell\n界é [1] here\n{}", "line\n".repeat(20)),
+            sense_index: vec![],
+            body: format!("bell\n界é [\u{2060}1] here\n{}", "line\n".repeat(20)),
             links: vec![Link {
                 label: "bell".into(),
                 word: "bell".into(),
@@ -1001,7 +1027,8 @@ mod tests {
             sense: "1b".into(),
         };
         app.set_document(Document {
-            body: "moonbell\n1a. One [1].\n1b. Two [2].\n2. Three.\nDerivatives\nHence more."
+            sense_index: vec![],
+            body: "moonbell\n1a. One [\u{2060}1].\n1b. Two [\u{2060}2].\n2. Three.\nDerivatives\nHence more."
                 .into(),
             links: vec![link.clone(), link],
         });
@@ -1009,8 +1036,8 @@ mod tests {
         assert_eq!(
             &app.lines[2..],
             [
-                "1a. One [1].",
-                "1b. Two [2].",
+                "1a. One [\u{2060}1].",
+                "1b. Two [\u{2060}2].",
                 "",
                 "2. Three.",
                 "",
@@ -1041,10 +1068,75 @@ mod tests {
             "bell\n1a. First.\n1b. Second.\n{}",
             "more\n".repeat(18)
         ));
+        next.sense_index = vec!["".into(), "1a. ".into(), "1b. ".into()];
         draw(&mut next, 44);
         assert_eq!(next.lines[next.scroll], "1b. Second.");
         assert_eq!(press(&mut next, Esc), Action::Back);
         assert!(app.destination(&app.links[0], None).busy);
+    }
+
+    #[test]
+    fn bracketed_digits_in_entry_text_are_not_references() {
+        let mut app = App {
+            focus: Focus::Entry,
+            hits: vec![hit(1)],
+            ..App::default()
+        };
+        app.set_document(Document {
+            sense_index: vec![],
+            body: "bell\nNote [1] then bell [\u{2060}1].".into(),
+            links: vec![Link {
+                label: "bell".into(),
+                word: "bell".into(),
+                grammar: String::new(),
+                number: String::new(),
+                sense: String::new(),
+            }],
+        });
+        let screen = draw(&mut app, 44);
+        assert!(!screen.contains('\u{2060}'));
+        assert_eq!(app.targets.links.len(), 1);
+        let (area, _) = app.targets.links[0];
+        assert_eq!(
+            app.click_or_scroll(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: area.x,
+                row: area.y,
+                modifiers: KeyModifiers::NONE,
+            }),
+            Action::Follow(0)
+        );
+        assert_eq!(area.x, 1 + "Note [1] then bell ".len() as u16);
+    }
+
+    #[test]
+    fn cited_senses_match_with_or_without_part_labels() {
+        let body = "bell\nA. I. 1. One.\n  Quotation: x\nA. I. 1. More.\nA. II. 3a. Two.\nB. 1. Three.\nB. 3a. Four.";
+        let sense_line =
+            |body: &str, sense: &str| oed_tui::sense::resolve(body.lines(), sense).ok();
+        assert_eq!(sense_line("bell\nB. 3a. Other.", "A. 3a"), None);
+        assert_eq!(sense_line("bell\n1. One.\nB. 1. Other.", "1"), None);
+        assert_eq!(
+            sense_line("bell\nA. II. 3a. One.\nB. I. 3a. Other.", "II. 3a"),
+            Some(1)
+        );
+        assert_eq!(sense_line(body, "A. II. 3a"), Some(4));
+        assert_eq!(sense_line(body, "II. 3a"), Some(4));
+        assert_eq!(sense_line(body, "3a"), None);
+        assert_eq!(sense_line(body, "1"), None);
+        assert_eq!(
+            sense_line("bell\nI. 1. One.\nI. 1. More.\nII. 2. Two.", "1"),
+            Some(1)
+        );
+        assert_eq!(sense_line("bell\nI. 1e. a. Phrase.", "1e. a"), Some(1));
+        assert_eq!(sense_line("bell\n1a. One.\n12. Twelve.", "1"), Some(1));
+        assert_eq!(sense_line("bell\n12. Twelve.", "1"), None);
+        let part = wrap_entry("bell\nA. I. 1a. A small bell with a handle.", 24);
+        assert_eq!(part.lines[3], "          with a handle.");
+        let nested = wrap_entry("bell\nB. II. 1e. Phrases\nB. II. 1e. a. First", 30);
+        assert_eq!(nested.lines[3], "           a. First");
+        let wrapped = wrap_entry("bell\nI. 1e. Phrases\nI. 1e. a. First", 24);
+        assert_eq!(wrapped.lines[wrapped.sources[2]], "       a. First");
     }
 
     #[test]

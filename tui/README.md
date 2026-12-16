@@ -30,7 +30,7 @@ Copy uses the desktop clipboard on macOS, Windows and Linux. Linux needs X11, XW
 
 Open `sunbeam` and press Tab until the numbered reference to `ray` is selected. Tab selects a reference directly from the results or entry pane. Shift-Tab cycles backward. If your terminal intercepts Tab, use `]` and `[` instead. You can also press `1` through `9` to select a numbered reference outside the search field. Enter opens the selected reference. Esc returns to your previous entry and reading position. The reader keeps up to 32 previous views.
 
-The reader uses the cited part of speech and homograph number to identify a headword. It searches for the word when it cannot identify a unique target. For a resolved entry it scrolls to the cited sense when the label matches. The reference in `sunbeam` specifies `ray` noun 1, sense 1a, although the related phrase appears in 1e.
+The reader uses the cited part of speech and homograph number to identify a headword. It searches for the word when it cannot identify a unique target. For a resolved entry it scrolls to the cited sense when the label matches. A sense printed only through its subsenses opens at the first of them. The reader preserves explicitly cited parts. When a reference omits part labels such as `A.` or `I.`, the reader matches the sense only if a single part contains it, because many entries restart their numbering in each part. The reference in `sunbeam` specifies `ray` noun 1, sense 1a, although the related phrase appears in 1e.
 
 Try `e` and Shift-Q on `sunbeam` to review etymology and quotations together. The Derivatives heading separates related forms from the final numbered sense.
 
@@ -62,3 +62,17 @@ cargo test --locked --release --test local -- --ignored --nocapture
 The local checks compare ordered row IDs and sampled entry text with the Python CLI in both default and original order, including all optional sections in the original-order pass and both missing anchors. They also time a full wildcard scan. Entry text stays in memory. These checks do not establish original Windows display parity.
 
 For a terminal smoke test, search for `quark`, select another row, press Enter, narrow the terminal and return with Esc. Widen it again, search for `and`, and page down in the entry. Toggle `f`, `e`, and `Q` independently and together. Switch order with `o` and verify the selection stays on the same row. Start a `*` search and promptly replace it with `dictionary`. Quit and check that the shell echoes input normally.
+
+## Reference navigation and sampling
+
+Reference lookup runs on a separate worker. Navigation cancels pending replies. The reader follows the first sense in an explicit list or range and keeps the full citation visible. It uses the source hierarchy to distinguish grouping numbers from sense numbers. If the requested sense is missing or ambiguous, it opens the entry at the top with a notice. Lettered and Roman parts share the same hanging indentation.
+
+From the repository root, run the local sampler with
+
+```sh
+cargo run --release --locked --manifest-path tui/Cargo.toml --example sample_references -- 2500
+```
+
+An optional database path follows the count. The sampler takes one midpoint per equal interval of distinct main entries ordered by ID, enables all sections, and reports aggregate counts and lookup timings. It prints no entry text. A match means a destination was found, without validating the editorial accuracy of the citation.
+
+On 2026-12-16 the local sample yielded 1,412 citations with sense labels. Of those, 325 lacked a unique target entry. Of the remaining 1,087, the reader matched 1,066 senses, found 7 ambiguous and could not locate 14. These are a new baseline. The earlier sample's selection method was unavailable.

@@ -19,6 +19,11 @@ macro_rules! re {
     }};
 }
 
+/// Word joiner placed inside each inserted reference number, as in `[\u{2060}1]`,
+/// so readers can tell it from bracketed digits in entry text. Entity decoding
+/// never produces it, and it has no width, so wrapping is unchanged.
+pub const LINK_MARK: char = '\u{2060}';
+
 fn clean(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_control() || c.is_whitespace())
@@ -50,6 +55,10 @@ fn visible(markup: &str, stored: &str) -> String {
     } else {
         stored.to_owned()
     }
+}
+
+fn grammar(markup: &str) -> (String, String) {
+    qualifiers(content(re!(r"(?s)<hg(?:\s[^>]*)?>(.*?)</hg>"), markup))
 }
 
 fn content<'a>(re: &Regex, markup: &'a str) -> &'a str {
@@ -93,15 +102,8 @@ impl Entry {
         )?)
     }
 
-    fn grammar(&self) -> (String, String) {
-        qualifiers(content(
-            re!(r"(?s)<hg(?:\s[^>]*)?>(.*?)</hg>"),
-            &self.markup,
-        ))
-    }
-
     fn title(&self) -> String {
-        let (pos, number) = self.grammar();
+        let (pos, number) = grammar(&self.markup);
         let mut title = visible(&self.markup, &self.headword);
         let suffix = format!("{pos} {number}");
         if !suffix.trim().is_empty() {
@@ -122,12 +124,15 @@ impl Entry {
         let Some(link) = Link::parse(&reference[1]) else {
             return Ok(None);
         };
-        Ok(resolve(db, &link)?.map(|(_, entry)| entry))
+        target(db, &link)?
+            .map(|hit| Entry::load(db, hit.entry_id))
+            .transpose()
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Document {
+    pub sense_index: Vec<String>,
     pub body: String,
     pub links: Vec<Link>,
 }
@@ -147,11 +152,32 @@ impl Link {
         if word.is_empty() || word.contains(['?', '*']) {
             return None;
         }
-        let (grammar, number) = qualifiers(markup);
-        let sense = re!(r"(?s)<xs(?:\s[^>]*)?>(.*?)</xs>")
-            .captures_iter(markup)
-            .map(|item| plain(&item[1]))
-            .collect();
+        // Keep the whole citation visible, but navigate to the first sense
+        // in a list or range. A thin space (&ts.) or period joins levels.
+        let mut senses = Vec::new();
+        let mut previous_end = None;
+        let mut first_reference = markup;
+        for item in re!(r"(?s)<xs(?:\s[^>]*)?>(.*?)</xs>").captures_iter(markup) {
+            let span = item.get(0).unwrap();
+            if let Some(end) = previous_end {
+                let gap = &markup[end..span.start()];
+                if re!(r"^\s*\.?\s*(?:[,;]|&en\.|[–—-]|and\b|or\b)").is_match(gap) {
+                    // Later items can introduce a different part of speech.
+                    first_reference = &markup[..end];
+                    break;
+                }
+            }
+            let label = plain(&item[1]);
+            let label = label.trim_end_matches('.');
+            let label = label
+                .strip_prefix('(')
+                .and_then(|s| s.strip_suffix(')'))
+                .unwrap_or(label);
+            senses.push(label.to_owned());
+            previous_end = Some(span.end());
+        }
+        let (grammar, number) = qualifiers(first_reference);
+        let sense = join_labels(senses.iter().map(String::as_str));
         Some(Self {
             label: plain(markup),
             word,
@@ -162,19 +188,21 @@ impl Link {
     }
 }
 
+/// The single non-variant entry a reference names, or None when it is ambiguous.
 pub fn target(db: &Connection, link: &Link) -> Result<Option<Hit>> {
-    Ok(resolve(db, link)?.map(|(hit, _)| hit))
-}
-
-fn resolve(db: &Connection, link: &Link) -> Result<Option<(Hit, Entry)>> {
     let Link {
         word,
         grammar: pos,
         number,
         ..
     } = link;
-    let mut candidates = Vec::new();
+    let mut candidates: Vec<(Hit, String)> = Vec::new();
     let mut ids = HashSet::new();
+    // Read only up to the end of the heading group: matching needs the grammar,
+    // and common words share entries hundreds of kilobytes long.
+    let mut heading = db.prepare_cached(
+        "SELECT headword, substr(markup, 1, instr(markup, '</hg>') + 4) FROM entries WHERE entry_id = ?",
+    )?;
     let hits = match lookup::search(db, word) {
         Ok(hits) => hits,
         Err(error) if error.is::<rusqlite::Error>() => return Err(error),
@@ -184,22 +212,38 @@ fn resolve(db: &Connection, link: &Link) -> Result<Option<(Hit, Entry)>> {
         if hit.is_variant || !ids.insert(hit.entry_id) {
             continue;
         }
-        let entry = Entry::load(db, hit.entry_id)?;
-        let (p, n) = entry.grammar();
+        let (headword, head): (String, String) =
+            heading.query_row([hit.entry_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let (p, n) = grammar(&head);
         if (pos.is_empty() || *pos == p) && (number.is_empty() || *number == n) {
-            candidates.push((hit, entry));
+            candidates.push((hit, headword));
         }
     }
     let word = word.to_lowercase();
-    let exact = |(_, e): &(Hit, Entry)| e.headword.to_lowercase() == word;
+    let exact = |(_, headword): &(Hit, String)| headword.to_lowercase() == word;
     if candidates.iter().any(exact) {
         candidates.retain(exact);
     }
     Ok(if candidates.len() == 1 {
-        candidates.pop()
+        candidates.pop().map(|(hit, _)| hit)
     } else {
         None
     })
+}
+
+/// Join sense labels as entries print them: "I. 12a. ii".
+fn join_labels<'a>(labels: impl IntoIterator<Item = &'a str>) -> String {
+    let mut joined = String::new();
+    let mut after_number = false;
+    for label in labels.into_iter().filter(|label| !label.is_empty()) {
+        let subletter = label.len() == 1 && label.as_bytes()[0].is_ascii_lowercase();
+        if !joined.is_empty() && !(after_number && subletter) {
+            joined.push_str(". ");
+        }
+        joined.push_str(label);
+        after_number = label.bytes().all(|b| b.is_ascii_digit());
+    }
+    joined
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -297,19 +341,20 @@ fn definitions(
     passage: Option<&Passage>,
     enabled: Sections,
     lines: &mut Vec<String>,
-    links: Option<&mut Vec<Link>>,
+    mut metadata: Option<&mut Document>,
 ) -> Result<()> {
     let body = section_body(db, entry, passage, enabled)?;
     // Number references after section filtering and passage selection. Inserting
     // markup earlier would invalidate the CD byte offsets used to resolve them.
-    let interactive = links.is_some();
-    let body = if let Some(links) = links {
+    let interactive = metadata.is_some();
+    let body = if let Some(doc) = metadata.as_mut() {
+        let links = &mut doc.links;
         re!(r"(?s)<xr(?:\s[^>]*)?>(.*?)</xr>").replace_all(
             &body,
             |reference: &regex::Captures<'_>| {
                 if let Some(link) = Link::parse(&reference[1]) {
                     links.push(link);
-                    format!("{} [{}]", &reference[0], links.len())
+                    format!("{} [{LINK_MARK}{}]", &reference[0], links.len())
                 } else {
                     reference[0].to_owned()
                 }
@@ -334,19 +379,22 @@ fn definitions(
         let item = tag.get(0).unwrap();
         let text = plain(&body[previous..item.start()]);
         if !text.is_empty() && text != "." {
-            let mut line = String::new();
-            let mut after_number = false;
-            for &(_, label) in &scope {
-                if label.is_empty() {
-                    continue;
+            // Keep a parallel line index based on the markup hierarchy. Numeric
+            // groups above and below s4 are not the numbered sense itself.
+            if let Some(doc) = metadata.as_mut() {
+                let label = join_labels(scope.iter().filter_map(|&(tag, label)| {
+                    let grouping =
+                        matches!(tag, "s3" | "s5") && label.bytes().all(|c| c.is_ascii_digit());
+                    (!grouping).then_some(label)
+                }));
+                if !label.is_empty() {
+                    while doc.sense_index.len() < lines.len() {
+                        doc.sense_index.push(String::new());
+                    }
+                    doc.sense_index.push(format!("{label}. "));
                 }
-                let subletter = label.len() == 1 && label.as_bytes()[0].is_ascii_lowercase();
-                if !line.is_empty() && !(after_number && subletter) {
-                    line.push_str(". ");
-                }
-                line.push_str(label);
-                after_number = label.bytes().all(|b| b.is_ascii_digit());
             }
+            let mut line = join_labels(scope.iter().map(|&(_, label)| label));
             if !line.is_empty() {
                 line.push_str(". ");
             }
@@ -540,25 +588,21 @@ fn pronunciations(
     Ok(())
 }
 
-pub fn render(db: &Connection, hit: &Hit) -> Result<String> {
-    render_with(db, hit, Sections::default())
-}
-
 pub fn render_with(db: &Connection, hit: &Hit, sections: Sections) -> Result<String> {
     render_body(db, hit, sections, None)
 }
 
 pub fn document(db: &Connection, hit: &Hit, sections: Sections) -> Result<Document> {
-    let mut links = Vec::new();
-    let body = render_body(db, hit, sections, Some(&mut links))?;
-    Ok(Document { body, links })
+    let mut doc = Document::default();
+    doc.body = render_body(db, hit, sections, Some(&mut doc))?;
+    Ok(doc)
 }
 
 fn render_body(
     db: &Connection,
     hit: &Hit,
     sections: Sections,
-    mut links: Option<&mut Vec<Link>>,
+    mut metadata: Option<&mut Document>,
 ) -> Result<String> {
     let mut entry = Entry::load(db, hit.entry_id)?;
     let mut lines = Vec::new();
@@ -571,7 +615,7 @@ fn render_body(
             [hit.entry_id, hit.locator], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
         if let Some(p) = bounds.and_then(|(a, b)| passage_at(&entry.markup, a, b)) {
             pronunciations(db, &entry, Some(&p), &mut lines)?;
-            definitions(db, &entry, Some(&p), sections, &mut lines, links)?;
+            definitions(db, &entry, Some(&p), sections, &mut lines, metadata)?;
         } else {
             lines.push(format!(
                 "Passage unavailable at CD locator 0x{:08x}.",
@@ -592,7 +636,14 @@ fn render_body(
         let mut seen = HashSet::from([entry.id]);
         loop {
             pronunciations(db, &entry, None, &mut lines)?;
-            definitions(db, &entry, None, sections, &mut lines, links.as_deref_mut())?;
+            definitions(
+                db,
+                &entry,
+                None,
+                sections,
+                &mut lines,
+                metadata.as_deref_mut(),
+            )?;
             let Some(next) = entry.reference(db)? else {
                 break;
             };
@@ -622,6 +673,7 @@ mod tests {
             CREATE TABLE headwords(row INTEGER, key, display, is_variant, entry_id, locator);
             CREATE TABLE entry_locators(entry_id, locator, byte_start, byte_end);
             CREATE TABLE pronunciations(entry_id, seq, ipa, context);
+            CREATE TABLE word_list_labels(row INTEGER PRIMARY KEY, qualifier BLOB);
         ",
         )
         .unwrap();
@@ -630,7 +682,7 @@ mod tests {
 
     fn show(db: &Connection, query: &str) -> String {
         let hits = lookup::search(db, query).unwrap();
-        render(db, &hits[0]).unwrap()
+        render_with(db, &hits[0], Sections::default()).unwrap()
     }
 
     #[test]
@@ -665,7 +717,7 @@ mod tests {
         let brief = document(&db, hit, Sections::default()).unwrap();
         assert_eq!(
             brief.body,
-            "moonbell\n3. See bell n.2 1 a [1].\nDerivatives\nHence bellish."
+            "moonbell\n3. See bell n.2 1 a [\u{2060}1].\nDerivatives\nHence bellish."
         );
         assert_eq!(brief.links.len(), 1);
         assert_eq!(brief.links[0].sense, "1a");
@@ -681,9 +733,34 @@ mod tests {
         )
         .unwrap();
         assert_eq!(full.links.len(), 3);
-        assert!(full.body.contains("bell n.2 1 a [2]"));
+        assert!(full.body.contains("bell n.2 1 a [\u{2060}2]"));
         assert!(target(&db, &full.links[0]).unwrap().is_none());
         assert!(!show(&db, "moonbell").contains("Derivatives"));
+    }
+
+    #[test]
+    fn lists_and_ranges_open_the_first_cited_sense() {
+        for separator in [", ", " and ", " or ", "&en.", "; also "] {
+            let markup =
+                format!("<x>bell</x> <xs>II</xs>. <xs>3</xs>&ts.<xs>a</xs>{separator}<xs>4</xs>");
+            let link = Link::parse(&markup).unwrap();
+            assert_eq!(link.sense, "II. 3a");
+            assert!(link.label.ends_with('4'));
+        }
+        let link = Link::parse("<x>bell</x> <xs>1</xs>, <ps>v.</ps> <xs>2</xs>").unwrap();
+        assert_eq!(link.sense, "1");
+        assert!(link.grammar.is_empty());
+    }
+
+    #[test]
+    fn sense_labels_keep_part_numerals_separate() {
+        let sense = |markup| Link::parse(markup).unwrap().sense;
+        assert_eq!(sense("<x>bell</x> <xs>1</xs> <xs>a</xs>"), "1a");
+        assert_eq!(
+            sense("<x>bell</x> <xs>II.</xs> <xs>3</xs> <xs>a</xs>"),
+            "II. 3a"
+        );
+        assert_eq!(sense("<x>bell</x> <xs>A</xs> <xs>I</xs>"), "A. I");
     }
 
     #[test]
@@ -712,6 +789,30 @@ mod tests {
         let ray = doc.links.iter().find(|link| link.word == "ray").unwrap();
         assert_eq!(ray.sense, "1a");
         assert_eq!(target(&db, ray).unwrap().unwrap().entry_id, 38383593);
+    }
+
+    #[test]
+    fn grouping_numbers_do_not_replace_the_cited_sense() {
+        let entry = Entry { id:1, headword:"bell".into(),
+            markup:"<e><s2 num=IV><s3 num=1><s4 num=37><s5 num=2><s6 num=f>First.</s6></s5></s4></s3></s2></e>".into() };
+        let mut doc = Document::default();
+        let mut lines = vec![entry.headword.clone()];
+        definitions(
+            &fixture(),
+            &entry,
+            None,
+            Sections::default(),
+            &mut lines,
+            Some(&mut doc),
+        )
+        .unwrap();
+        assert_eq!(lines[1], "IV. 1. 37. 2f. First.");
+        let resolve =
+            |sense| crate::sense::resolve(doc.sense_index.iter().map(String::as_str), sense);
+        assert_eq!(resolve("IV. 37f"), Ok(1));
+        assert_eq!(resolve("37"), Ok(1));
+        assert_eq!(resolve("1"), Err(crate::sense::Miss::Missing));
+        assert_eq!(resolve("V. 37f"), Err(crate::sense::Miss::Missing));
     }
 
     #[test]

@@ -172,19 +172,11 @@ impl App {
                 let mut text = d.text();
                 if d.area == self.targets.entry {
                     static LINK: std::sync::LazyLock<regex::Regex> =
-                        std::sync::LazyLock::new(|| regex::Regex::new(r" ?\[([0-9]+)\]").unwrap());
-                    text = LINK
-                        .replace_all(&text, |c: &regex::Captures<'_>| {
-                            if c[1]
-                                .parse::<usize>()
-                                .is_ok_and(|n| (1..=self.links.len()).contains(&n))
-                            {
-                                String::new()
-                            } else {
-                                c[0].to_owned()
-                            }
-                        })
-                        .into_owned();
+                        std::sync::LazyLock::new(|| {
+                            regex::Regex::new(&format!(r" ?\[{LINK_MARK}[0-9]+\]")).unwrap()
+                        });
+                    // A selection edge can cut a reference number, leaving only its mark.
+                    text = LINK.replace_all(&text, "").replace(LINK_MARK, "");
                 }
                 if !text.trim().is_empty() {
                     return Action::Copy(text);
@@ -224,7 +216,9 @@ mod tests {
             focus: Focus::Entry,
             ..Default::default()
         };
-        app.set_body("bell\n  Quotation: 1900 “One small bell [1] rings twice.”\n界 café".into());
+        app.set_body(
+            "bell\n  Quotation: 1900 “One small bell [\u{2060}1] rings twice.”\n界 café".into(),
+        );
         app.links.push(Link {
             label: "bell".into(),
             word: "bell".into(),

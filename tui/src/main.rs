@@ -11,6 +11,7 @@ use oed_tui::{
 };
 use rusqlite::{Connection, OpenFlags};
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -81,8 +82,22 @@ fn run(path: PathBuf, db: Connection, terminal: &mut ratatui::DefaultTerminal) -
     let mut app = App::default();
     let size = terminal.size()?;
     app.resize(size.width, size.height);
-    let mut history = Vec::new();
+    let mut history = VecDeque::new();
     let references = open(&path)?;
+    // A separate reply channel per click lets navigation discard an obsolete
+    // response without waiting for the worker or matching entry IDs.
+    type Reply = Result<Option<Hit>>;
+    let (follow, links) = mpsc::channel::<(render::Link, mpsc::Sender<Reply>)>();
+    thread::spawn(move || {
+        while let Ok(mut job) = links.recv() {
+            for newer in links.try_iter() {
+                job = newer;
+            }
+            let (link, reply) = job;
+            let _ = reply.send(render::target(&references, &link));
+        }
+    });
+    let mut pending: Option<(render::Link, Receiver<Reply>)> = None;
     let mut search: Option<Search> = None;
     let (requests, work) = mpsc::channel::<(Hit, render::Sections)>();
     let (results, rendered) = mpsc::channel();
@@ -94,6 +109,7 @@ fn run(path: PathBuf, db: Connection, terminal: &mut ratatui::DefaultTerminal) -
             }
             let (hit, sections) = request;
             let body = render::document(&db, &hit, sections).unwrap_or_else(|e| render::Document {
+                sense_index: vec![],
                 body: format!("Cannot display this entry: {e:#}"),
                 links: vec![],
             });
@@ -121,6 +137,33 @@ fn run(path: PathBuf, db: Connection, terminal: &mut ratatui::DefaultTerminal) -
             }
             if finished {
                 search = None;
+            }
+        }
+        if let Some((link, rx)) = pending.take() {
+            match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => pending = Some((link, rx)),
+                Err(mpsc::TryRecvError::Disconnected) => bail!("Reference reader stopped"),
+                Ok(result) => {
+                    dirty = true;
+                    match result {
+                        Ok(hit) => {
+                            let next = app.destination(&link, hit);
+                            if next.hits.is_empty() {
+                                search = Some(Search::start(
+                                    path.clone(),
+                                    next.query.clone(),
+                                    next.original,
+                                ));
+                            }
+                            if history.len() == 32 {
+                                history.pop_front();
+                            }
+                            history.push_back(std::mem::replace(&mut app, next));
+                            requested = None;
+                        }
+                        Err(e) => app.notice = format!("Cannot open reference: {e}"),
+                    }
+                }
             }
         }
         let selected = app.hits.get(app.selected);
@@ -177,6 +220,8 @@ fn run(path: PathBuf, db: Connection, terminal: &mut ratatui::DefaultTerminal) -
                 continue;
             }
         };
+        // New key presses and mouse actions supersede an outstanding follow.
+        pending = None;
         match action {
             ui::Action::Copy(text) => {
                 app.copy_status = Some(if clipboard.copy(&text).is_ok() {
@@ -188,28 +233,15 @@ fn run(path: PathBuf, db: Connection, terminal: &mut ratatui::DefaultTerminal) -
             }
             ui::Action::Quit => break,
             ui::Action::Follow(i) => {
-                let link = &app.links[i];
-                match render::target(&references, link) {
-                    Ok(hit) => {
-                        let next = app.destination(link, hit);
-                        if next.hits.is_empty() {
-                            search = Some(Search::start(
-                                path.clone(),
-                                next.query.clone(),
-                                next.original,
-                            ));
-                        }
-                        if history.len() == 32 {
-                            history.remove(0);
-                        }
-                        history.push(std::mem::replace(&mut app, next));
-                        requested = None;
-                    }
-                    Err(e) => app.notice = format!("Cannot open reference: {e}"),
-                }
+                let link = app.links[i].clone();
+                let (tx, rx) = mpsc::channel();
+                follow
+                    .send((link.clone(), tx))
+                    .context("Reference reader stopped")?;
+                pending = Some((link, rx));
             }
             ui::Action::Back => {
-                if let Some(previous) = history.pop() {
+                if let Some(previous) = history.pop_back() {
                     search = None;
                     let current = std::mem::replace(&mut app, previous);
                     app.clear_link();
@@ -222,11 +254,9 @@ fn run(path: PathBuf, db: Connection, terminal: &mut ratatui::DefaultTerminal) -
                     history.clear();
                     app.linked = false;
                     app.sense = None;
-                }
-                search = Some(Search::start(path.clone(), app.query.clone(), app.original));
-                if !app.restoring() {
                     requested = None;
                 }
+                search = Some(Search::start(path.clone(), app.query.clone(), app.original));
             }
             ui::Action::None => {}
         }
