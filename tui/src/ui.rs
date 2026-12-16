@@ -60,6 +60,7 @@ pub struct App {
     pub linked: bool,
     pub sense: Option<String>,
     pub notice: String,
+    pub selecting: bool,
     lines: Vec<String>,
     quote_depths: Vec<usize>,
     width: usize,
@@ -83,6 +84,9 @@ fn entry_lines(body: &str, width: usize) -> Vec<String> {
     use std::sync::LazyLock;
     static LABEL: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"^(?:(?:[0-9]+[a-z]?|[IVXLCDM]+|[a-z])\. )+").unwrap());
+    static NESTED: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^((?:[IVXLCDM]+\. )?[0-9]+[a-z]\. )([a-z]\. )").unwrap()
+    });
     let mut source = body.lines().peekable();
     let Some(title) = source.next() else {
         return Vec::new();
@@ -104,12 +108,30 @@ fn entry_lines(body: &str, width: usize) -> Vec<String> {
     let mut previous_section = true;
     let mut indent = String::new();
     let mut last_number = None;
+    let mut parent = "";
     for line in source {
+        let nested;
+        let line = if let Some(parts) = NESTED.captures(line) {
+            let prefix = parts.get(1).unwrap().as_str();
+            if parent != prefix {
+                lines.push(prefix.trim_end().to_owned());
+                parent = prefix;
+            }
+            nested = format!("{}{}", " ".repeat(prefix.len()), &line[prefix.len()..]);
+            nested.as_str()
+        } else {
+            if !line.starts_with("  Quotation: ") {
+                parent = LABEL.find(line).map_or("", |m| m.as_str());
+            }
+            line
+        };
         let number = line.trim_start_matches(|c: char| c.is_ascii_digit());
         let digits = &line[..line.len() - number.len()];
         let new_group = !digits.is_empty()
             && LABEL.is_match(line)
-            && last_number.replace(digits).is_some_and(|old| old != digits);
+            && last_number
+                .replace(digits.to_owned())
+                .is_some_and(|old| old != digits);
         let section = line.starts_with("Forms: ")
             || line.starts_with("Form: ")
             || line.starts_with("Etymology: ")
@@ -133,7 +155,9 @@ fn entry_lines(body: &str, width: usize) -> Vec<String> {
             );
             continue;
         }
-        let size = LABEL.find(line).map_or(0, |m| m.end());
+        let size = LABEL
+            .find(line.trim_start())
+            .map_or(0, |m| line.len() - line.trim_start().len() + m.end());
         indent = " ".repeat(size.min(width / 2));
         let style = options.clone().subsequent_indent(&indent);
         lines.extend(
@@ -461,7 +485,8 @@ impl App {
                 } else {
                     Up
                 };
-                for _ in 0..3 {
+                let steps = if in_results { 1 } else { 3 };
+                for _ in 0..steps {
                     self.key(KeyEvent::new(code, KeyModifiers::NONE));
                 }
             }
@@ -592,6 +617,7 @@ impl App {
         }
         let link_help;
         let help = match self.focus {
+            _ if self.selecting => " Ctrl-G resume mouse · Select text with your terminal",
             _ if !self.notice.is_empty() => &self.notice,
             Focus::Entry if self.active.is_some() => {
                 let i = self.active.unwrap();
@@ -782,6 +808,26 @@ mod tests {
         }
     }
     #[test]
+    fn phrase_children_keep_their_indent_across_quotes() {
+        let lines = entry_lines(
+            "sun\nI. 1e. Phrases\nI. 1e. a. First\n  Quotation: Example\nI. 1e. b. Second phrase with text",
+            24,
+        );
+        assert_eq!(
+            lines,
+            [
+                "sun",
+                "",
+                "I. 1e. Phrases",
+                "       a. First",
+                "            ┃ Example",
+                "       b. Second phrase",
+                "          with text"
+            ]
+        );
+    }
+
+    #[test]
     fn mouse_targets_visible_rows_and_unicode_link_cells() {
         use MouseEventKind::{Down, ScrollDown, ScrollUp};
         let mouse = |kind, column, row| MouseEvent {
@@ -797,8 +843,10 @@ mod tests {
             ..App::default()
         };
         draw(&mut app, 90);
-        app.mouse(mouse(ScrollDown, 3, 5));
-        app.mouse(mouse(ScrollDown, 3, 5));
+        for expected in 1..=6 {
+            app.mouse(mouse(ScrollDown, 3, 5));
+            assert_eq!(app.selected, expected);
+        }
         assert_eq!(app.selected, 6);
         draw(&mut app, 90);
         app.mouse(click(2, 5));
