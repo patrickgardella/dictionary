@@ -5,3 +5,7 @@ build/
 *.db-wal
 *.db-shm
 .DS_Store
+
+# Python bytecode caches and local environment settings
+__pycache__/
+/env
