@@ -1,5 +1,7 @@
 # OED modernization
 
+[Build and install the terminal reader on Linux or macOS](tui/INSTALL.md).
+
 Work toward a modern replacement for the Windows 3.1 Oxford English Dictionary application, using what the reverse-engineering project established about the program and its CD data.
 
 The analysis of the original and the Win16 rebuild are in `../reverse-engineering/`. The portable CD reader, lookup CLI, and lookup test have been copied into [`extract/`](extract/README.md) for local development.

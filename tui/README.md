@@ -1,5 +1,7 @@
 # OED terminal reader
 
+See the [Linux and macOS installation guide](INSTALL.md) to build and install the standalone command.
+
 Run from the repository root with a current stable Rust toolchain and the [local SQLite build](../extract/README.md).
 
 ```sh
