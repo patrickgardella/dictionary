@@ -20,13 +20,13 @@ Click a result to read it or click a numbered reference such as `[1]` to follow 
 
 Copy uses the desktop clipboard on macOS, Windows and Linux. Linux needs X11, XWayland or a Wayland compositor with data-control support. Keep the reader running until you paste on Linux. A remote session uses the host clipboard if available. If copying fails, the reader displays a notice and lookup remains available.
 
-| Focus | Keys |
-| --- | --- |
-| Search | Left/Right, Home/End, Backspace/Delete to edit. Ctrl-U clears. Enter submits. |
-| Results | Up/Down selects. Enter reads. Esc edits the query. |
-| Entry | Up/Down scrolls. Esc returns to results. |
+| Focus            | Keys                                                                             |
+| ---------------- | -------------------------------------------------------------------------------- |
+| Search           | Left/Right, Home/End, Backspace/Delete to edit. Ctrl-U clears. Enter submits.    |
+| Results          | Up/Down selects. Enter reads. Esc edits the query.                               |
+| Entry            | Up/Down scrolls. Esc returns to results.                                         |
 | Results or entry | Page Up/Down moves by page. Home/End jumps. `/` starts a fresh query. `q` quits. |
-| Anywhere | Ctrl-C quits. |
+| Anywhere         | Ctrl-C quits.                                                                    |
 
 ## Cross-references
 
@@ -40,12 +40,12 @@ Try `e` and Shift-Q on `sunbeam` to review etymology and quotations together. Th
 
 Use these keys in the results or entry pane. A highlighted plus sign marks each enabled option. Settings apply to subsequent searches until you quit. The search field treats these keys as text.
 
-| Key | Toggle |
-| --- | --- |
-| `f` | Dated spelling forms |
-| `e` | Etymology, including inline IPA |
-| `Q` (Shift-Q) | Quotations alongside their senses. Lowercase `q` quits. |
-| `o` | Original Word List order. Press again to restore ranked order. |
+| Key           | Toggle                                                         |
+| ------------- | -------------------------------------------------------------- |
+| `f`           | Dated spelling forms                                           |
+| `e`           | Etymology, including inline IPA                                |
+| `Q` (Shift-Q) | Quotations alongside their senses. Lowercase `q` quits.        |
+| `o`           | Original Word List order. Press again to restore ranked order. |
 
 Sub-entries use compact labels such as `1a.`, `1b.`, and `1c.` so each line identifies its parent sense. The testing CLI retains `1. a.` style labels.
 
