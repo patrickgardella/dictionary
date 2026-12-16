@@ -1,9 +1,9 @@
+mod clipboard;
 mod ui;
 
 use anyhow::{Context, Result, bail};
 use crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
-    MouseButton, MouseEventKind,
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind, MouseButton, MouseEventKind,
 };
 use oed_tui::{
     lookup::{self, Hit},
@@ -104,7 +104,8 @@ fn run(path: PathBuf, db: Connection, terminal: &mut ratatui::DefaultTerminal) -
     });
     let mut requested = None;
     let mut dirty = true;
-    let mut selecting = false;
+    let mut clipboard = clipboard::Clipboard::default();
+    let mut expires = None;
     loop {
         if let Some(job) = &search {
             let mut finished = false;
@@ -140,8 +141,12 @@ fn run(path: PathBuf, db: Connection, terminal: &mut ratatui::DefaultTerminal) -
                 dirty = true;
             }
         }
+        if expires.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+            expires = None;
+            app.copy_status = None;
+            dirty = true;
+        }
         if dirty {
-            app.selecting = selecting;
             terminal.draw(|frame| app.draw(frame))?;
             dirty = false;
         }
@@ -150,25 +155,13 @@ fn run(path: PathBuf, db: Connection, terminal: &mut ratatui::DefaultTerminal) -
         }
         dirty = true;
         let action = match event::read()? {
-            Event::Key(key)
-                if key.kind == KeyEventKind::Press
-                    && key.code == KeyCode::Char('g')
-                    && key.modifiers.contains(KeyModifiers::CONTROL) =>
-            {
-                if selecting {
-                    crossterm::execute!(std::io::stdout(), EnableMouseCapture)?;
-                } else {
-                    crossterm::execute!(std::io::stdout(), DisableMouseCapture)?;
-                }
-                selecting = !selecting;
-                continue;
-            }
-            Event::Mouse(_) if selecting => continue,
             Event::Key(key) if key.kind != KeyEventKind::Release => app.key(key),
             Event::Mouse(mouse)
                 if matches!(
                     mouse.kind,
                     MouseEventKind::Down(MouseButton::Left)
+                        | MouseEventKind::Drag(MouseButton::Left)
+                        | MouseEventKind::Up(MouseButton::Left)
                         | MouseEventKind::ScrollUp
                         | MouseEventKind::ScrollDown
                 ) =>
@@ -185,6 +178,14 @@ fn run(path: PathBuf, db: Connection, terminal: &mut ratatui::DefaultTerminal) -
             }
         };
         match action {
+            ui::Action::Copy(text) => {
+                app.copy_status = Some(if clipboard.copy(&text).is_ok() {
+                    "Copied to clipboard"
+                } else {
+                    "Clipboard unavailable · selection retained"
+                });
+                expires = Some(std::time::Instant::now() + Duration::from_secs(2));
+            }
             ui::Action::Quit => break,
             ui::Action::Follow(i) => {
                 let link = &app.links[i];

@@ -1,3 +1,4 @@
+mod selection;
 use crossterm::event::{
     KeyCode, KeyCode::*, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -25,6 +26,7 @@ pub enum Action {
     None,
     Search,
     Quit,
+    Copy(String),
     Follow(usize),
     Back,
 }
@@ -60,7 +62,9 @@ pub struct App {
     pub linked: bool,
     pub sense: Option<String>,
     pub notice: String,
-    pub selecting: bool,
+    selection: selection::Selection,
+    continuations: std::collections::HashSet<usize>,
+    pub copy_status: Option<&'static str>,
     lines: Vec<String>,
     quote_depths: Vec<usize>,
     width: usize,
@@ -80,7 +84,16 @@ fn pane(title: String, active: bool) -> Block<'static> {
 }
 
 // Apply terminal spacing after rendering so CLI comparisons still check the content.
+#[cfg(test)]
 fn entry_lines(body: &str, width: usize) -> Vec<String> {
+    wrap_entry(body, width, &mut Default::default())
+}
+fn wrap_entry(
+    body: &str,
+    width: usize,
+    soft: &mut std::collections::HashSet<usize>,
+) -> Vec<String> {
+    soft.clear();
     use std::sync::LazyLock;
     static LABEL: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"^(?:(?:[0-9]+[a-z]?|[IVXLCDM]+|[a-z])\. )+").unwrap());
@@ -141,6 +154,7 @@ fn entry_lines(body: &str, width: usize) -> Vec<String> {
             lines.push(String::new());
         }
         previous_section = section;
+        let start = lines.len();
         if let Some(citation) = line.strip_prefix("  Quotation: ") {
             let first = format!("{indent}  ┃ ");
             let rest = format!("{indent}  │ ");
@@ -153,6 +167,7 @@ fn entry_lines(body: &str, width: usize) -> Vec<String> {
                     .into_iter()
                     .map(|s| s.into_owned()),
             );
+            soft.extend(start + 1..lines.len());
             continue;
         }
         let size = LABEL
@@ -165,6 +180,7 @@ fn entry_lines(body: &str, width: usize) -> Vec<String> {
                 .into_iter()
                 .map(|s| s.into_owned()),
         );
+        soft.extend(start + 1..lines.len());
     }
     lines
 }
@@ -196,6 +212,7 @@ fn quote_depths(lines: &[String]) -> Vec<usize> {
 
 impl App {
     pub fn resize(&mut self, columns: u16, rows: u16) {
+        self.clear_selection();
         let roomy = columns >= 100 && rows >= 28;
         if !self.manual_etymology {
             self.sections.etymology = roomy;
@@ -284,6 +301,7 @@ impl App {
     }
 
     pub fn set_body(&mut self, body: String) {
+        self.clear_selection();
         self.links.clear();
         self.active = None;
         self.body = safe(&body);
@@ -333,6 +351,10 @@ impl App {
     }
 
     pub fn key(&mut self, key: KeyEvent) -> Action {
+        self.copy_status = None;
+        if self.clear_selection() && key.code == Esc {
+            return Action::None;
+        }
         if key.code == Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return Action::Quit;
         }
@@ -440,7 +462,7 @@ impl App {
         Action::None
     }
 
-    pub fn mouse(&mut self, event: MouseEvent) -> Action {
+    fn click_or_scroll(&mut self, event: MouseEvent) -> Action {
         use MouseEventKind::{Down, ScrollDown, ScrollUp};
         let point = Position::new(event.column, event.row);
         let results = self.targets.results;
@@ -615,9 +637,10 @@ impl App {
                 .collect::<Vec<_>>();
             f.render_widget(Line::from(spans), controls);
         }
+        self.highlight(f);
         let link_help;
         let help = match self.focus {
-            _ if self.selecting => " Ctrl-G resume mouse · Select text with your terminal",
+            _ if self.copy_status.is_some() => self.copy_status.unwrap(),
             _ if !self.notice.is_empty() => &self.notice,
             Focus::Entry if self.active.is_some() => {
                 let i = self.active.unwrap();
@@ -651,7 +674,7 @@ impl App {
                 .map(|s| s.len() + 1)
                 .sum();
             self.width = width;
-            self.lines = entry_lines(&self.body, width);
+            self.lines = wrap_entry(&self.body, width, &mut self.continuations);
             self.quote_depths = quote_depths(&self.lines);
             let mut offset = 0;
             self.scroll = self
@@ -849,7 +872,7 @@ mod tests {
         }
         assert_eq!(app.selected, 6);
         draw(&mut app, 90);
-        app.mouse(click(2, 5));
+        app.click_or_scroll(click(2, 5));
         assert_eq!(app.selected, 4);
         assert!(app.focus == Focus::Entry);
         app.set_document(Document {
@@ -865,23 +888,23 @@ mod tests {
         draw(&mut app, 90);
         // Left pane is 30 cells, entry border is one, and the prefix is four.
         for x in 35..=37 {
-            assert_eq!(app.mouse(click(x, 6)), Action::Follow(0));
+            assert_eq!(app.click_or_scroll(click(x, 6)), Action::Follow(0));
         }
-        assert_eq!(app.mouse(click(38, 6)), Action::None);
+        assert_eq!(app.click_or_scroll(click(38, 6)), Action::None);
         app.mouse(mouse(ScrollDown, 45, 5));
         assert_eq!((app.scroll, app.selected), (3, 4));
         draw(&mut app, 90);
-        assert_eq!(app.mouse(click(35, 6)), Action::None);
+        assert_eq!(app.click_or_scroll(click(35, 6)), Action::None);
         app.mouse(mouse(ScrollUp, 45, 5));
         draw(&mut app, 44);
-        assert_eq!(app.mouse(click(5, 6)), Action::Follow(0));
+        assert_eq!(app.click_or_scroll(click(5, 6)), Action::Follow(0));
         press(&mut app, Esc);
         draw(&mut app, 44);
-        app.mouse(click(5, 6));
+        app.click_or_scroll(click(5, 6));
         assert_eq!(app.selected, 3);
         assert!(app.focus == Focus::Entry);
         draw(&mut app, 20);
-        assert_eq!(app.mouse(click(5, 6)), Action::None);
+        assert_eq!(app.click_or_scroll(click(5, 6)), Action::None);
     }
 
     #[test]

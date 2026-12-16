@@ -14,7 +14,9 @@ Type a headword and press Enter. Accents are optional. Use `?` for one search we
 
 At 76 columns or wider, selecting a result previews its entry on the right. At smaller widths, Enter switches from the list to the entry. A single match goes straight to reading. Resizing reflows the text around the current reading position.
 
-Click a result to read it or click a numbered reference such as `[1]` to follow it. Esc returns to the previous view. The wheel moves one result or three lines at a time in the pane under the pointer. Mouse support requires a terminal that forwards mouse events. Press **Ctrl-G** to release mouse capture, drag to select text, then use your terminal’s Copy command. Press **Ctrl-G** again to resume mouse controls.
+Click a result to read it or click a numbered reference such as `[1]` to follow it. Esc returns to the previous view. The wheel moves one result or three lines at a time in the pane under the pointer. Mouse support requires a terminal that forwards mouse events. Drag across visible text in either pane to highlight it. Release to copy automatically, or double-click a word in the entry. Esc clears the highlight. The selection stays in the pane where the drag started. The reader removes quotation bars and numbered link markers and joins wrapped lines.
+
+Copy uses the desktop clipboard on macOS, Windows and Linux. Linux needs X11, XWayland or a Wayland compositor with data-control support. Keep the reader running until you paste on Linux. A remote session uses the host clipboard if available. If copying fails, the reader displays a notice and lookup remains available.
 
 | Focus | Keys |
 | --- | --- |

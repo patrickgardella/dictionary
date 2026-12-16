@@ -14,3 +14,4 @@ unicode-width = "0.2"
 unicode-segmentation = "1"
 regex = "1"
 textwrap = "0.16"
+arboard = { version = "3.6", default-features = false, features = ["wayland-data-control"] }
