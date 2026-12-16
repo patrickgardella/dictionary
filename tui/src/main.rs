@@ -1,7 +1,9 @@
 mod ui;
 
 use anyhow::{Context, Result, bail};
-use crossterm::event::{self, Event, KeyEventKind};
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind, MouseButton, MouseEventKind,
+};
 use oed_tui::{
     lookup::{self, Hit},
     render,
@@ -144,54 +146,71 @@ fn run(path: PathBuf, db: Connection, terminal: &mut ratatui::DefaultTerminal) -
             continue;
         }
         dirty = true;
-        match event::read()? {
-            Event::Key(key) if key.kind != KeyEventKind::Release => match app.key(key) {
-                ui::Action::Quit => break,
-                ui::Action::Follow(i) => {
-                    let link = &app.links[i];
-                    match render::target(&references, link) {
-                        Ok(hit) => {
-                            let next = app.destination(link, hit);
-                            if next.hits.is_empty() {
-                                search = Some(Search::start(
-                                    path.clone(),
-                                    next.query.clone(),
-                                    next.original,
-                                ));
-                            }
-                            if history.len() == 32 {
-                                history.remove(0);
-                            }
-                            history.push(std::mem::replace(&mut app, next));
-                            requested = None;
+        let action = match event::read()? {
+            Event::Key(key) if key.kind != KeyEventKind::Release => app.key(key),
+            Event::Mouse(mouse)
+                if matches!(
+                    mouse.kind,
+                    MouseEventKind::Down(MouseButton::Left)
+                        | MouseEventKind::ScrollUp
+                        | MouseEventKind::ScrollDown
+                ) =>
+            {
+                app.mouse(mouse)
+            }
+            Event::Resize(columns, rows) => {
+                app.resize(columns, rows);
+                continue;
+            }
+            _ => {
+                dirty = false;
+                continue;
+            }
+        };
+        match action {
+            ui::Action::Quit => break,
+            ui::Action::Follow(i) => {
+                let link = &app.links[i];
+                match render::target(&references, link) {
+                    Ok(hit) => {
+                        let next = app.destination(link, hit);
+                        if next.hits.is_empty() {
+                            search = Some(Search::start(
+                                path.clone(),
+                                next.query.clone(),
+                                next.original,
+                            ));
                         }
-                        Err(e) => app.notice = format!("Cannot open reference: {e}"),
-                    }
-                }
-                ui::Action::Back => {
-                    if let Some(previous) = history.pop() {
-                        search = None;
-                        let current = std::mem::replace(&mut app, previous);
-                        app.clear_link();
-                        requested = app.hits.get(app.selected).map(|h| (h.row, app.sections));
-                        app.inherit_display(&current);
-                    }
-                }
-                ui::Action::Search => {
-                    if !app.restoring() {
-                        history.clear();
-                        app.linked = false;
-                        app.sense = None;
-                    }
-                    search = Some(Search::start(path.clone(), app.query.clone(), app.original));
-                    if !app.restoring() {
+                        if history.len() == 32 {
+                            history.remove(0);
+                        }
+                        history.push(std::mem::replace(&mut app, next));
                         requested = None;
                     }
+                    Err(e) => app.notice = format!("Cannot open reference: {e}"),
                 }
-                ui::Action::None => {}
-            },
-            Event::Resize(columns, rows) => app.resize(columns, rows),
-            _ => dirty = false,
+            }
+            ui::Action::Back => {
+                if let Some(previous) = history.pop() {
+                    search = None;
+                    let current = std::mem::replace(&mut app, previous);
+                    app.clear_link();
+                    requested = app.hits.get(app.selected).map(|h| (h.row, app.sections));
+                    app.inherit_display(&current);
+                }
+            }
+            ui::Action::Search => {
+                if !app.restoring() {
+                    history.clear();
+                    app.linked = false;
+                    app.sense = None;
+                }
+                search = Some(Search::start(path.clone(), app.query.clone(), app.original));
+                if !app.restoring() {
+                    requested = None;
+                }
+            }
+            ui::Action::None => {}
         }
     }
     Ok(())
@@ -213,9 +232,18 @@ fn main() -> Result<()> {
     }
     let db = open(&path)?;
     let mut terminal = ratatui::init();
-    let result = run(path, db, &mut terminal);
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture);
+        previous(info);
+    }));
+    let result = crossterm::execute!(std::io::stdout(), EnableMouseCapture)
+        .context("Cannot enable mouse capture")
+        .and_then(|()| run(path, db, &mut terminal));
+    let cleanup = crossterm::execute!(std::io::stdout(), DisableMouseCapture);
     ratatui::restore();
-    result
+    result?;
+    cleanup.context("Cannot disable mouse capture")
 }
 
 #[test]

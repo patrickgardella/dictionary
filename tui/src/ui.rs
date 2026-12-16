@@ -1,4 +1,6 @@
-use crossterm::event::{KeyCode::*, KeyEvent, KeyModifiers};
+use crossterm::event::{
+    KeyCode, KeyCode::*, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use oed_tui::{
     lookup::Hit,
     render::{Document, Link},
@@ -27,8 +29,18 @@ pub enum Action {
     Back,
 }
 
+// Screen cells from the most recent frame, including wrapping and scrolling.
+#[derive(Default)]
+struct MouseTargets {
+    results: Rect,
+    first: usize,
+    entry: Rect,
+    links: Vec<(Rect, usize)>,
+}
+
 #[derive(Default)]
 pub struct App {
+    targets: MouseTargets,
     input: String,
     pub query: String,
     pub original: bool,
@@ -404,7 +416,62 @@ impl App {
         Action::None
     }
 
+    pub fn mouse(&mut self, event: MouseEvent) -> Action {
+        use MouseEventKind::{Down, ScrollDown, ScrollUp};
+        let point = Position::new(event.column, event.row);
+        let results = self.targets.results;
+        let in_results = results.contains(point);
+        if self.hits.is_empty() || !(in_results || self.targets.entry.contains(point)) {
+            return Action::None;
+        }
+        self.notice.clear();
+        self.active = None;
+        match event.kind {
+            Down(MouseButton::Left) if in_results => {
+                let index = self.targets.first + usize::from(event.row - results.y);
+                if index < self.hits.len() {
+                    self.restore_row = None;
+                    self.selected = index;
+                    self.focus = Focus::Entry;
+                }
+            }
+            Down(MouseButton::Left) => {
+                self.focus = Focus::Entry;
+                if let Some(&(_, index)) = self
+                    .targets
+                    .links
+                    .iter()
+                    .find(|(area, _)| area.contains(point))
+                {
+                    if self.busy {
+                        self.notice = "Waiting for results…".into();
+                    } else {
+                        return Action::Follow(index);
+                    }
+                }
+            }
+            ScrollDown | ScrollUp => {
+                self.focus = if in_results {
+                    Focus::Results
+                } else {
+                    Focus::Entry
+                };
+                let code = if event.kind == ScrollDown {
+                    KeyCode::Down
+                } else {
+                    Up
+                };
+                for _ in 0..3 {
+                    self.key(KeyEvent::new(code, KeyModifiers::NONE));
+                }
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
     pub fn draw(&mut self, f: &mut Frame) {
+        self.targets = MouseTargets::default();
         let area = f.area();
         if area.width < 24 || area.height < 8 {
             f.render_widget(Paragraph::new("Enlarge terminal · Ctrl-C exits"), area);
@@ -456,6 +523,8 @@ impl App {
                 .selected
                 .saturating_sub(self.height / 2)
                 .min(count.saturating_sub(self.height));
+            self.targets.results = left.inner(Margin::new(1, 1));
+            self.targets.first = start;
             let rows: Vec<Line> = self
                 .hits
                 .iter()
@@ -545,6 +614,8 @@ impl App {
     }
 
     fn entry(&mut self, f: &mut Frame, rect: Rect, reading: bool) {
+        let inner = rect.inner(Margin::new(1, 1));
+        self.targets.entry = inner;
         let width = rect.width as usize - 2;
         if width != self.width {
             let anchor: usize = self
@@ -654,6 +725,20 @@ impl App {
                     };
                     let m = cap.get(0).unwrap();
                     spans.push(Span::styled(&s[start..m.start()], styled(depth)));
+                    // Use terminal cell widths rather than UTF-8 byte offsets.
+                    let x = s[..m.start()].width();
+                    let len = m.as_str().width();
+                    if x + len <= width {
+                        self.targets.links.push((
+                            Rect::new(
+                                inner.x + x as u16,
+                                inner.y + (i - self.scroll) as u16,
+                                len as u16,
+                                1,
+                            ),
+                            id - 1,
+                        ));
+                    }
                     spans.push(if self.active == Some(id - 1) {
                         m.as_str().black().on_cyan()
                     } else {
@@ -696,6 +781,61 @@ mod tests {
             label: format!("moonbell {row}"),
         }
     }
+    #[test]
+    fn mouse_targets_visible_rows_and_unicode_link_cells() {
+        use MouseEventKind::{Down, ScrollDown, ScrollUp};
+        let mouse = |kind, column, row| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        let click = |x, y| mouse(Down(MouseButton::Left), x, y);
+        let mut app = App {
+            hits: (0..20).map(hit).collect(),
+            focus: Focus::Results,
+            ..App::default()
+        };
+        draw(&mut app, 90);
+        app.mouse(mouse(ScrollDown, 3, 5));
+        app.mouse(mouse(ScrollDown, 3, 5));
+        assert_eq!(app.selected, 6);
+        draw(&mut app, 90);
+        app.mouse(click(2, 5));
+        assert_eq!(app.selected, 4);
+        assert!(app.focus == Focus::Entry);
+        app.set_document(Document {
+            body: format!("bell\n界é [1] here\n{}", "line\n".repeat(20)),
+            links: vec![Link {
+                label: "bell".into(),
+                word: "bell".into(),
+                grammar: String::new(),
+                number: String::new(),
+                sense: String::new(),
+            }],
+        });
+        draw(&mut app, 90);
+        // Left pane is 30 cells, entry border is one, and the prefix is four.
+        for x in 35..=37 {
+            assert_eq!(app.mouse(click(x, 6)), Action::Follow(0));
+        }
+        assert_eq!(app.mouse(click(38, 6)), Action::None);
+        app.mouse(mouse(ScrollDown, 45, 5));
+        assert_eq!((app.scroll, app.selected), (3, 4));
+        draw(&mut app, 90);
+        assert_eq!(app.mouse(click(35, 6)), Action::None);
+        app.mouse(mouse(ScrollUp, 45, 5));
+        draw(&mut app, 44);
+        assert_eq!(app.mouse(click(5, 6)), Action::Follow(0));
+        press(&mut app, Esc);
+        draw(&mut app, 44);
+        app.mouse(click(5, 6));
+        assert_eq!(app.selected, 3);
+        assert!(app.focus == Focus::Entry);
+        draw(&mut app, 20);
+        assert_eq!(app.mouse(click(5, 6)), Action::None);
+    }
+
     #[test]
     fn quoted_words_keep_their_color_when_scrolled_past_the_citation() {
         let mut app = App {

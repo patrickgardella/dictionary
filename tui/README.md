@@ -14,6 +14,8 @@ Type a headword and press Enter. Accents are optional. Use `?` for one search we
 
 At 76 columns or wider, selecting a result previews its entry on the right. At smaller widths, Enter switches from the list to the entry. A single match goes straight to reading. Resizing reflows the text around the current reading position.
 
+Click a result to read it or click a numbered reference such as `[1]` to follow it. Esc returns to the previous view. The wheel moves three results or three lines at a time in the pane under the pointer. Mouse support requires a terminal that forwards mouse events. Holding Shift while dragging may let you select terminal text while mouse capture is active.
+
 | Focus | Keys |
 | --- | --- |
 | Search | Left/Right, Home/End, Backspace/Delete to edit. Ctrl-U clears. Enter submits. |
