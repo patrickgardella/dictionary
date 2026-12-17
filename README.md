@@ -1,6 +1,6 @@
 # OED modernization
 
-[Build and install the terminal reader on Linux or macOS](tui/INSTALL.md).
+Run `make install` with an existing local database, then launch `oed`. [Build and install the terminal reader on Linux or macOS](tui/INSTALL.md).
 
 Work toward a modern replacement for the Windows 3.1 Oxford English Dictionary application, using what the reverse-engineering project established about the program and its CD data.
 
@@ -29,4 +29,4 @@ Decisions so far:
 
 ## Data
 
-The dictionary text belongs to Oxford University Press. Any extracted database is a local derived copy, written under `build/`, which is excluded from version control.
+The dictionary text belongs to Oxford University Press. Development databases stay under the ignored `build/` directory. `make install` copies the database into the user data directory. `make install-dev` links it to the checkout instead.

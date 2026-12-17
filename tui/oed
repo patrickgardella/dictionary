@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+reader="$(dirname "$0")/oed-tui"
+if [ "$#" -gt 0 ]; then exec "$reader" "$@"; fi
+case "$(uname -s)" in
+    Darwin) data="$HOME/Library/Application Support" ;;
+    Linux) data="${XDG_DATA_HOME:-$HOME/.local/share}" ;;
+    *) exit 1 ;;
+esac
+exec "$reader" --database "$data/oed-tui/oed.db"
